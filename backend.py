@@ -351,45 +351,162 @@ def create_task(raw, payload):
     return {"id":tid}
 
 
-def change_assignment(raw,taskid,action,note=""):
+def parse_extension_due(proposed, current_due):
+    try:
+        value=datetime.fromisoformat(str(proposed).replace("Z","+00:00"))
+        if value.tzinfo is None:
+            raise ValueError("Missing time zone")
+    except (ValueError,TypeError,OverflowError):
+        raise AppError("Укажи корректную новую дату и время дедлайна.")
+    now=datetime.now(timezone.utc)
+    if value<=now:
+        raise AppError("Новая дата должна быть в будущем.")
+    if value<=current_due:
+        raise AppError("Предложенный срок должен быть позже текущего дедлайна.")
+    if value>now+timedelta(days=730):
+        raise AppError("Предложенный срок слишком далеко.")
+    return value
+
+
+def change_assignment(raw,taskid,action,note="",proposed_due=None):
     ident=require_identity(raw,"tl")
     if action not in ("complete","problem"):
         raise AppError("Неизвестная операция.")
+    if proposed_due is not None and action!="problem":
+        raise AppError("Перенос дедлайна можно запросить только вместе с описанием проблемы.")
     note=str(note or "").strip()
     if action=="problem" and not 1<=len(note)<=2000:
         raise AppError("Опиши проблему (до 2000 символов).")
     with db() as conn:
         with conn.cursor() as cur:
-            cur.execute("""SELECT t.id,t.title,t.due,a.slug,a.status,s.name
+            cur.execute("""SELECT t.id,t.title,t.due,a.slug,a.status,s.name,
+                    COALESCE(a.due_override,t.due) AS effective_due
                     FROM tasks t JOIN assignments a ON a.task_id=t.id
                     JOIN staff s ON s.slug=a.slug
                     WHERE t.id=%s AND s.telegram_id=%s FOR UPDATE OF a""",
                     (taskid,ident["telegram_id"]))
             row=cur.fetchone()
-            if not row: raise AppError("Задача не найдена или тебе не назначена.",404)
+            if not row:
+                raise AppError("Задача не найдена или тебе не назначена.",404)
             if row["status"]=="done":
                 raise AppError("Задача уже выполнена.")
+            requested_date=None
+            if proposed_due is not None:
+                requested_date=parse_extension_due(proposed_due,row["effective_due"])
+                cur.execute("""SELECT id FROM extension_requests
+                    WHERE task_id=%s AND slug=%s AND status='pending'""",
+                    (taskid,row["slug"]))
+                if cur.fetchone():
+                    raise AppError("Запрос на перенос уже ожидает решения руководителя.",409)
             new_status="done" if action=="complete" else "blocked"
             cur.execute("""UPDATE assignments SET status=%s,note=%s,completed_at=%s,
                         updated_at=NOW() WHERE task_id=%s AND slug=%s""",
                 (new_status,None if action=="complete" else note,
                  datetime.now(timezone.utc) if action=="complete" else None,
                  taskid,row["slug"]))
+            request_id=None
             if new_status=="done":
-                # Never deliver an obsolete overdue reminder after the task is completed.
+                # Finish closes any pending request for this TL and cancels future reminders.
+                cur.execute("""UPDATE extension_requests
+                    SET status='cancelled',decided_at=NOW()
+                    WHERE task_id=%s AND slug=%s AND status='pending'""",
+                    (taskid,row["slug"]))
                 cur.execute("""DELETE FROM notifications WHERE task_id=%s
                     AND recipient_id=%s AND sent_at IS NULL
                     AND (kind LIKE %s OR kind LIKE %s)""",
                     (taskid,ident["telegram_id"],"before_%","overdue_%"))
-            past_due=row["due"]<datetime.now(timezone.utc)
-            message=(f"{ident['name']}: задача #{taskid} {'выполнена с опозданием' if past_due else 'выполнена'}"
+            if requested_date is not None:
+                cur.execute("""INSERT INTO extension_requests
+                    (task_id,slug,requester_id,reason,original_due,proposed_due)
+                    VALUES(%s,%s,%s,%s,%s,%s) RETURNING id""",
+                    (taskid,row["slug"],ident["telegram_id"],note,
+                     row["effective_due"],requested_date))
+                request_id=cur.fetchone()["id"]
+            past_due=row["effective_due"]<datetime.now(timezone.utc)
+            message=(f"{ident['name']}: задача #{taskid} "
+                     f"{'выполнена с опозданием' if past_due else 'выполнена'}"
                  if action=="complete" else
                  f"{ident['name']}: проблема в задаче #{taskid} — {note}")
             event(cur,taskid,ident["telegram_id"],ident["name"],new_status,message)
+            if requested_date is not None:
+                time_label=requested_date.astimezone(ZoneInfo("Europe/Kyiv")).strftime("%d.%m.%Y %H:%M")
+                request_message=(f"📅 Запрос переноса #{request_id}\n"
+                    f"{ident['name']} · задача #{taskid}: {row['title']}\n"
+                    f"Предлагает дедлайн: {time_label} (Киев)\nПричина: {note}\n"
+                    "Открой TL Manager → Обзор, чтобы одобрить или отклонить.")
+                event(cur,taskid,ident["telegram_id"],ident["name"],
+                      "extension_requested",
+                      f"{ident['name']} запросил(а) перенос задачи #{taskid} до {time_label}")
             for aid in admin_ids():
-                queue_message(cur,taskid,aid,f"{new_status}_{ident['telegram_id']}_{time.time_ns()}",message)
-    return {"ok":True}
+                if requested_date is not None:
+                    queue_message(cur,taskid,aid,
+                                  f"extension_request_{request_id}",request_message)
+                else:
+                    queue_message(cur,taskid,aid,
+                                  f"{new_status}_{ident['telegram_id']}_{time.time_ns()}",
+                                  message)
+    return {"ok":True,"extension_request_id":request_id}
 
+
+def decide_extension(raw,request_id,decision):
+    ident=require_identity(raw,"admin")
+    if decision not in ("approve","reject"):
+        raise AppError("Неизвестное решение.")
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT e.*,t.title,t.due AS task_due,
+                a.status AS assignee_status,
+                COALESCE(a.due_override,t.due) AS effective_due,
+                s.name AS staff_name,s.telegram_id
+                FROM extension_requests e
+                JOIN tasks t ON t.id=e.task_id
+                JOIN assignments a ON a.task_id=e.task_id AND a.slug=e.slug
+                JOIN staff s ON s.slug=e.slug
+                WHERE e.id=%s
+                FOR UPDATE OF e,a""",(request_id,))
+            request=cur.fetchone()
+            if not request:
+                raise AppError("Запрос на перенос не найден.",404)
+            if request["status"]!="pending":
+                raise AppError("По этому запросу уже принято решение.",409)
+            if request["assignee_status"]=="done":
+                raise AppError("TL уже завершил задачу. Перенос больше не требуется.",409)
+            if decision=="approve" and request["proposed_due"]<=request["effective_due"]:
+                raise AppError("Предложенный срок уже не позже текущего дедлайна.",409)
+            status="approved" if decision=="approve" else "rejected"
+            cur.execute("""UPDATE extension_requests
+                SET status=%s,decided_by=%s,decided_by_name=%s,decided_at=NOW()
+                WHERE id=%s""",(status,ident["telegram_id"],ident["name"],request_id))
+            if decision=="approve":
+                # Individual deadline: never change co-assignees' due dates.
+                cur.execute("""UPDATE assignments
+                    SET due_override=%s,reminder_epoch=reminder_epoch+1,
+                        updated_at=NOW()
+                    WHERE task_id=%s AND slug=%s""",
+                    (request["proposed_due"],request["task_id"],request["slug"]))
+                cur.execute("""DELETE FROM notifications WHERE task_id=%s
+                    AND recipient_id=%s AND sent_at IS NULL
+                    AND (kind LIKE %s OR kind LIKE %s)""",
+                    (request["task_id"],request["telegram_id"],
+                     "before_%","overdue_%"))
+            time_label=request["proposed_due"].astimezone(
+                ZoneInfo("Europe/Kyiv")).strftime("%d.%m.%Y %H:%M")
+            verdict="одобрен" if decision=="approve" else "отклонён"
+            message=(f"Перенос задачи #{request['task_id']} для "
+                     f"{request['staff_name']} {verdict} "
+                     f"руководителем {ident['name']}."
+                     +(f" Новый дедлайн: {time_label} (Киев)." if decision=="approve" else ""))
+            event(cur,request["task_id"],ident["telegram_id"],ident["name"],
+                  "extension_"+status,message)
+            if request["telegram_id"]:
+                queue_message(cur,request["task_id"],request["telegram_id"],
+                              f"extension_{status}_{request_id}",
+                              f"{'✅' if decision=='approve' else '❌'} {message}")
+            for aid in admin_ids():
+                if aid!=ident["telegram_id"]:
+                    queue_message(cur,request["task_id"],aid,
+                                  f"extension_decided_{request_id}",message)
+    return {"ok":True,"status":status}
 
 def tg_call(method, payload):
     token=os.environ.get("BOT_TOKEN","").strip()
@@ -443,7 +560,8 @@ def send_due_notifications():
     now=datetime.now(timezone.utc)
     with db() as conn:
         with conn.cursor() as cur:
-            cur.execute("""SELECT t.id,t.title,t.due,s.telegram_id,a.status FROM tasks t
+            cur.execute("""SELECT t.id,t.title,COALESCE(a.due_override,t.due) AS due,
+                        a.reminder_epoch,s.telegram_id,a.status FROM tasks t
                         JOIN assignments a ON a.task_id=t.id JOIN staff s ON s.slug=a.slug
                         WHERE a.status!='done' AND s.telegram_id IS NOT NULL AND s.chat_ready=TRUE""")
             for r in cur.fetchall():
@@ -455,7 +573,8 @@ def send_due_notifications():
                     count=int(-left//14400)
                     kind=f"overdue_{count}"
                     label="🔴 Дедлайн просрочен" if count==0 else f"🔴 Просрочка: {count*4}+ часов"
-                queue_message(cur,r["id"],r["telegram_id"],kind,
+                queue_message(cur,r["id"],r["telegram_id"],
+                              f"{kind}_v{r['reminder_epoch']}",
                               f"{label}\nЗадача #{r['id']}: {r['title']}\nОткрой TL Manager.")
 
 
