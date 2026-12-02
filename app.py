@@ -84,7 +84,7 @@ def identify_user(user):
             # Access is preliminary; real tasks will require fixed Telegram ID binding.
             "preview_only": True,
         }
-    return {"role": "pending", "name": user.get("first_name") or "Пользователь"}
+    return {"role": "pending", "name": user.get("first_name") or "Пользователь", "telegram_id": user_id}
 
 
 class StaticApp(SimpleHTTPRequestHandler):
