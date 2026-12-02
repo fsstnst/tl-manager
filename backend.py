@@ -10,6 +10,7 @@ import time
 import threading
 import logging
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from urllib.parse import parse_qsl
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
@@ -231,8 +232,9 @@ def bootstrap(raw):
             else:
                 cur.execute("""SELECT e.action,e.message,e.actor_name,e.created_at
                     FROM events e JOIN assignments a ON e.task_id=a.task_id
-                    JOIN staff s ON a.slug=s.slug WHERE s.telegram_id=%s
-                    ORDER BY e.id DESC LIMIT 25""",(ident["telegram_id"],))
+                    JOIN staff s ON a.slug=s.slug
+                    WHERE s.telegram_id=%s AND (e.actor=%s OR e.action='created')
+                    ORDER BY e.id DESC LIMIT 25""",(ident["telegram_id"],ident["telegram_id"]))
             events=[{"action":r["action"],"message":r["message"],
                      "actor_name":r["actor_name"],"created":r["created_at"].isoformat()}
                     for r in cur.fetchall()]
@@ -283,7 +285,7 @@ def create_task(raw, payload):
                 cur.execute("INSERT INTO assignments(task_id,slug) VALUES(%s,%s)",(tid,p["slug"]))
                 if p["telegram_id"]:
                     queue_message(cur,tid,p["telegram_id"],"assigned",
-                        f"📋 Новая задача #{tid}\n{title}\nДедлайн: {due.astimezone(timezone(timedelta(hours=2))).strftime('%d.%m.%Y %H:%M')} (UTC+2)\nОткрой TL Manager для деталей.")
+                        f"📋 Новая задача #{tid}\n{title}\nДедлайн: {due.astimezone(ZoneInfo('Europe/Kyiv')).strftime('%d.%m.%Y %H:%M')} (Киев)\nОткрой TL Manager для деталей.")
             event(cur,tid,ident["telegram_id"],ident["name"],"created",f"Создана задача #{tid}: {title}")
     return {"id":tid}
 
@@ -318,7 +320,7 @@ def change_assignment(raw,taskid,action,note=""):
                  f"{ident['name']}: проблема в задаче #{taskid} — {note}")
             event(cur,taskid,ident["telegram_id"],ident["name"],new_status,message)
             for aid in admin_ids():
-                queue_message(cur,taskid,aid,f"{new_status}_{ident['telegram_id']}",message)
+                queue_message(cur,taskid,aid,f"{new_status}_{ident['telegram_id']}_{time.time_ns()}",message)
     return {"ok":True}
 
 
@@ -351,6 +353,14 @@ def bot_update(update):
         if identity["role"]=="tl":
             with conn.cursor() as cur:
                 cur.execute("UPDATE staff SET chat_ready=TRUE WHERE telegram_id=%s",(chat,))
+                # Deliver still-open assignments created before this TL first started the bot.
+                cur.execute("""SELECT t.id,t.title FROM tasks t
+                    JOIN assignments a ON a.task_id=t.id
+                    JOIN staff s ON s.slug=a.slug
+                    WHERE s.telegram_id=%s AND a.status!='done'""",(chat,))
+                for task in cur.fetchall():
+                    queue_message(cur,task["id"],chat,"assigned",
+                                  f"📋 Задача #{task['id']}: {task['title']}\\nОткрой TL Manager.")
     base=app_base_url()
     message=("✅ Telegram-бот подключён. Теперь сюда могут приходить поручения и напоминания."
              if identity["role"]!="pending" else
@@ -428,7 +438,7 @@ def configure_webhook():
     base=app_base_url()
     secret=webhook_secret()
     if not base or not secret:
-        LOG.warning("Webhook not configured: APP_BASE_URL/TELEGRAM_WEBHOOK_SECRET missing")
+        LOG.warning("Webhook not configured: missing public domain or BOT_TOKEN")
         return
     if not base.startswith("https://"):
         LOG.error("APP_BASE_URL must be https")
