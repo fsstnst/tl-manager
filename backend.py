@@ -65,7 +65,7 @@ def init_schema():
                 id BIGSERIAL PRIMARY KEY,
                 title TEXT NOT NULL,
                 description TEXT NOT NULL DEFAULT '',
-                direction TEXT NOT NULL CHECK(direction IN ('ua','pl')),
+                direction TEXT NOT NULL CHECK(direction IN ('ua','pl','all')),
                 priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('low','normal','high')),
                 due TIMESTAMPTZ NOT NULL,
                 created_by BIGINT NOT NULL,
@@ -102,6 +102,11 @@ def init_schema():
                 UNIQUE(task_id,recipient_id,kind)
             );
             """)
+            # Existing databases were created with the UA/PL-only task constraint.
+            # Extend it in place, preserving tasks, assignments and audit history.
+            cur.execute("ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_direction_check")
+            cur.execute("""ALTER TABLE tasks ADD CONSTRAINT tasks_direction_check
+                CHECK(direction IN ('ua','pl','all'))""")
             # Soft delete preserves tasks and historical TL status, while hiding them in live views.
             cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ")
             cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS deleted_by BIGINT")
@@ -342,7 +347,7 @@ def create_task(raw, payload):
     due_text=payload.get("due")
     if not 1<=len(title)<=120 or len(desc)>5000:
         raise AppError("Название задачи: 1–120 символов; описание — до 5000.")
-    if direction not in ("ua","pl") or priority not in ("low","normal","high"):
+    if direction not in ("ua","pl","all") or priority not in ("low","normal","high"):
         raise AppError("Неверное направление или приоритет.")
     if not isinstance(assignees,list) or not 1<=len(assignees)<=9 or len(assignees)!=len(set(map(str,assignees))):
         raise AppError("Выбери одного или нескольких TL.")
@@ -360,7 +365,8 @@ def create_task(raw, payload):
         with conn.cursor() as cur:
             cur.execute("SELECT slug,name,direction,telegram_id FROM staff WHERE name=ANY(%s)",(names,))
             people=cur.fetchall()
-            if len(people)!=len(names) or any(p["direction"]!=direction for p in people):
+            if len(people)!=len(names) or (
+                    direction!="all" and any(p["direction"]!=direction for p in people)):
                 raise AppError("Все исполнители должны принадлежать выбранному направлению.")
             cur.execute("""INSERT INTO tasks(title,description,direction,priority,due,created_by,owner)
                 VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
@@ -499,10 +505,10 @@ def admin_task_snapshot(cur, task):
 
 
 def edit_task(raw, taskid, payload):
-    """Managers may correct text, priority, deadline and same-country assignees.
+    """Managers may correct task fields and assignees within its chosen scope.
 
-    Preserves existing assignee progress for unchanged people and saves audit snapshots.
-    Changing direction requires a new task to avoid crossing team boundaries.
+    A shared 'all' task can include TLs from both countries. Unchanged assignees
+    retain their progress; the task scope remains fixed to preserve audit history.
     """
     identity=require_identity(raw,"admin")
     if not isinstance(payload,dict):
@@ -543,7 +549,8 @@ def edit_task(raw, taskid, payload):
                       FROM staff WHERE name=ANY(%s)""",(names,))
             people=cur.fetchall()
             if (len(people)!=len(names)
-                or any(p["direction"]!=old["direction"] for p in people)):
+                or (old["direction"]!="all"
+                    and any(p["direction"]!=old["direction"] for p in people))):
                 raise AppError("Все TL должны принадлежать исходному направлению.")
             before, old_people=admin_task_snapshot(cur,old)
             old_slugs={p["slug"] for p in old_people}
