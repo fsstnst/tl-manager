@@ -1,0 +1,445 @@
+"""Database, authorization, tasks and Telegram notifications for TL Manager.
+
+Requires Railway PostgreSQL DATABASE_URL and BOT_TOKEN. No fake production data.
+"""
+import os
+import json
+import hmac
+import hashlib
+import time
+import threading
+import logging
+from datetime import datetime, timezone, timedelta
+from urllib.parse import parse_qsl
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+
+import psycopg
+from psycopg.rows import dict_row
+
+LOG=logging.getLogger("tlmanager")
+TEAM={
+    "yantoxic": ("Yan Tsurkan","ua"),
+    "meeplzc": ("Oleksandr Palii","ua"),
+    "d_dzvinka": ("Dzvenymyra Dovhaliuk","ua"),
+    "vl_ad_os": ("Vladyslav Zadorozhnyi","ua"),
+    "e_koliesnikovgb": ("Eduard Koliesnikov","ua"),
+    "namidik": ("Dmytro Trukhin","ua"),
+    "nikgrkv": ("Mykyta Horkavchuk","pl"),
+    "dmytro_kyryk": ("Dmytro Kyryk","pl"),
+    "qwertyfix": ("Yuliia Zvenyhorodska","pl"),
+}
+
+class AppError(Exception):
+    def __init__(self, message, code=400):
+        super().__init__(message)
+        self.code=code
+
+
+def db():
+    url=os.environ.get("DATABASE_URL","").strip()
+    if not url:
+        raise AppError("База данных пока не подключена. Добавь PostgreSQL и DATABASE_URL в Railway.",503)
+    try:
+        return psycopg.connect(url, row_factory=dict_row, connect_timeout=5)
+    except psycopg.Error:
+        LOG.exception("Database connection error")
+        raise AppError("Не удалось подключиться к базе данных PostgreSQL.",503)
+
+
+def init_schema():
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+            CREATE TABLE IF NOT EXISTS staff (
+                slug TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                direction TEXT NOT NULL CHECK(direction IN ('ua','pl')),
+                telegram_id BIGINT UNIQUE,
+                chat_ready BOOLEAN NOT NULL DEFAULT FALSE,
+                bound_at TIMESTAMPTZ
+            );
+            CREATE TABLE IF NOT EXISTS tasks (
+                id BIGSERIAL PRIMARY KEY,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                direction TEXT NOT NULL CHECK(direction IN ('ua','pl')),
+                priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('low','normal','high')),
+                due TIMESTAMPTZ NOT NULL,
+                created_by BIGINT NOT NULL,
+                owner TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS assignments (
+                task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                slug TEXT NOT NULL REFERENCES staff(slug),
+                status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','blocked','done')),
+                note TEXT,
+                completed_at TIMESTAMPTZ,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY(task_id,slug)
+            );
+            CREATE TABLE IF NOT EXISTS events (
+                id BIGSERIAL PRIMARY KEY,
+                task_id BIGINT REFERENCES tasks(id) ON DELETE CASCADE,
+                actor BIGINT,
+                actor_name TEXT NOT NULL,
+                action TEXT NOT NULL,
+                message TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE TABLE IF NOT EXISTS notifications (
+                id BIGSERIAL PRIMARY KEY,
+                task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                recipient_id BIGINT NOT NULL,
+                kind TEXT NOT NULL,
+                body TEXT NOT NULL,
+                attempts INT NOT NULL DEFAULT 0,
+                next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                sent_at TIMESTAMPTZ,
+                UNIQUE(task_id,recipient_id,kind)
+            );
+            """)
+            for slug,(name,direction) in TEAM.items():
+                cur.execute("""INSERT INTO staff(slug,name,direction) VALUES(%s,%s,%s)
+                    ON CONFLICT(slug) DO UPDATE SET name=EXCLUDED.name,direction=EXCLUDED.direction""",
+                            (slug,name,direction))
+    LOG.info("Database schema ready, 9 TLs seeded")
+
+
+def verify_init_data(raw):
+    token=os.environ.get("BOT_TOKEN","").strip()
+    if not token:
+        raise AppError("BOT_TOKEN не настроен в Railway.",503)
+    if not isinstance(raw,str) or not raw or len(raw)>16384:
+        raise AppError("Открой Mini App через кнопку Telegram-бота.",401)
+    try:
+        pairs=dict(parse_qsl(raw,keep_blank_values=True,strict_parsing=False))
+        supplied=pairs.pop("hash","")
+        issued=int(pairs.get("auth_date","0"))
+        if issued>time.time()+60 or time.time()-issued>86400:
+            raise AppError("Сессия Telegram истекла. Закрой и открой Mini App заново.",401)
+        check="\n".join(f"{k}={v}" for k,v in sorted(pairs.items()))
+        secret=hmac.new(b"WebAppData",token.encode(),hashlib.sha256).digest()
+        expected=hmac.new(secret,check.encode(),hashlib.sha256).hexdigest()
+        if len(supplied)!=64 or not hmac.compare_digest(supplied,expected):
+            raise AppError("Telegram не подтвердил подпись. Открой Mini App заново.",401)
+        user=json.loads(pairs["user"])
+        if type(user.get("id")) is not int or user["id"]<=0:
+            raise ValueError("Invalid user")
+        return user
+    except AppError:
+        raise
+    except (KeyError,ValueError,TypeError,OverflowError):
+        raise AppError("Некорректные данные входа Telegram.",401)
+
+
+def admin_ids():
+    return {int(s.strip()) for s in os.environ.get("ADMIN_TELEGRAM_IDS","").split(",")
+            if s.strip().isdigit() and int(s.strip())>0}
+
+
+def resolve_identity(user, conn):
+    uid=int(user["id"])
+    if uid in admin_ids():
+        return {"role":"admin","telegram_id":uid,
+                "name":user.get("first_name") or "Руководитель","direction":"all"}
+    username=str(user.get("username") or "").strip().lstrip("@").casefold()
+    with conn.cursor() as cur:
+        # Already bound ID always wins over a mutable Telegram username.
+        cur.execute("SELECT * FROM staff WHERE telegram_id=%s",(uid,))
+        row=cur.fetchone()
+        if row:
+            return {"role":"tl","telegram_id":uid,"name":row["name"],
+                    "direction":row["direction"],"username":"@"+row["slug"]}
+        if username in TEAM:
+            # First verified sign-in reserves this TL identity against later username changes.
+            cur.execute("""UPDATE staff SET telegram_id=%s,bound_at=NOW()
+                        WHERE slug=%s AND telegram_id IS NULL RETURNING *""",(uid,username))
+            row=cur.fetchone()
+            if row:
+                return {"role":"tl","telegram_id":uid,"name":row["name"],
+                        "direction":row["direction"],"username":"@"+row["slug"]}
+    return {"role":"pending","telegram_id":uid,"name":user.get("first_name") or "Пользователь"}
+
+
+def session(raw):
+    user=verify_init_data(raw)
+    with db() as conn:
+        return resolve_identity(user,conn)
+
+
+def require_identity(raw, role=None):
+    ident=session(raw)
+    if ident["role"]=="pending":
+        raise AppError("Доступ не выдан для этого Telegram ID.",403)
+    if role and ident["role"]!=role:
+        raise AppError("Недостаточно прав.",403)
+    return ident
+
+
+def event(cur, task_id, actor, actor_name, action, message):
+    cur.execute("""INSERT INTO events(task_id,actor,actor_name,action,message)
+                VALUES(%s,%s,%s,%s,%s)""",(task_id,actor,actor_name,action,message))
+
+
+def queue_message(cur, taskid, uid, kind, message):
+    cur.execute("""INSERT INTO notifications(task_id,recipient_id,kind,body)
+                VALUES(%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
+                (taskid,int(uid),kind,message))
+
+
+def task_payload(rows):
+    tasks={}
+    for row in rows:
+        tid=row["id"]
+        if tid not in tasks:
+            tasks[tid]={
+                "id":tid,"title":row["title"],"description":row["description"],
+                "direction":row["direction"],"priority":row["priority"],
+                "due":row["due"].isoformat(),"repeat":"none",
+                "owner":row["owner"],"created":row["created_at"].isoformat(),
+                "assignments":[]
+            }
+        if row["slug"]:
+            tasks[tid]["assignments"].append({
+                "name":row["staff_name"],"status":row["status"],
+                "note":row["note"],"completedAt":row["completed_at"].isoformat()
+                    if row["completed_at"] else None
+            })
+    return list(tasks.values())
+
+
+def bootstrap(raw):
+    ident=require_identity(raw)
+    with db() as conn:
+        with conn.cursor() as cur:
+            query="""SELECT t.*,a.slug,a.status,a.note,a.completed_at,s.name AS staff_name
+              FROM tasks t JOIN assignments a ON a.task_id=t.id
+              JOIN staff s ON s.slug=a.slug"""
+            args=[]
+            if ident["role"]=="tl":
+                # Only fetch the current TL's assignment, never another employee's.
+                query+=" WHERE s.telegram_id=%s"
+                args.append(ident["telegram_id"])
+            query+=" ORDER BY t.created_at DESC,t.id DESC,a.slug"
+            cur.execute(query,args)
+            rows=cur.fetchall()
+            if ident["role"]=="admin":
+                cur.execute("""SELECT action,message,actor_name,created_at
+                    FROM events ORDER BY id DESC LIMIT 40""")
+            else:
+                cur.execute("""SELECT e.action,e.message,e.actor_name,e.created_at
+                    FROM events e JOIN assignments a ON e.task_id=a.task_id
+                    JOIN staff s ON a.slug=s.slug WHERE s.telegram_id=%s
+                    ORDER BY e.id DESC LIMIT 25""",(ident["telegram_id"],))
+            events=[{"action":r["action"],"message":r["message"],
+                     "actor_name":r["actor_name"],"created":r["created_at"].isoformat()}
+                    for r in cur.fetchall()]
+            cur.execute("SELECT telegram_id,chat_ready FROM staff WHERE telegram_id=%s",
+                        (ident["telegram_id"],)) if ident["role"]=="tl" else None
+            ready=bool((cur.fetchone() or {}).get("chat_ready")) if ident["role"]=="tl" else None
+    return {"tasks":task_payload(rows),"events":events,"identity":ident,
+            "bot_notifications_enabled":ready}
+
+
+def create_task(raw, payload):
+    ident=require_identity(raw,"admin")
+    if not isinstance(payload,dict):
+        raise AppError("Неверные данные задачи.")
+    title=str(payload.get("title") or "").strip()
+    desc=str(payload.get("description") or "").strip()
+    direction=payload.get("direction")
+    priority=payload.get("priority","normal")
+    assignees=payload.get("assignees")
+    due_text=payload.get("due")
+    if not 1<=len(title)<=120 or len(desc)>5000:
+        raise AppError("Название задачи: 1–120 символов; описание — до 5000.")
+    if direction not in ("ua","pl") or priority not in ("low","normal","high"):
+        raise AppError("Неверное направление или приоритет.")
+    if not isinstance(assignees,list) or not 1<=len(assignees)<=9 or len(assignees)!=len(set(map(str,assignees))):
+        raise AppError("Выбери одного или нескольких TL.")
+    try:
+        due=datetime.fromisoformat(str(due_text).replace("Z","+00:00"))
+        if due.tzinfo is None: raise ValueError("Timezone required")
+    except (ValueError,TypeError):
+        raise AppError("Дедлайн должен содержать дату и часовой пояс.")
+    if due<=datetime.now(timezone.utc):
+        raise AppError("Дедлайн должен быть в будущем.")
+    if due>datetime.now(timezone.utc)+timedelta(days=365*2):
+        raise AppError("Дедлайн слишком далеко.")
+    names=list(assignees)
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT slug,name,direction,telegram_id FROM staff WHERE name=ANY(%s)",(names,))
+            people=cur.fetchall()
+            if len(people)!=len(names) or any(p["direction"]!=direction for p in people):
+                raise AppError("Все исполнители должны принадлежать выбранному направлению.")
+            cur.execute("""INSERT INTO tasks(title,description,direction,priority,due,created_by,owner)
+                VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (title,desc,direction,priority,due,ident["telegram_id"],ident["name"]))
+            tid=cur.fetchone()["id"]
+            for p in people:
+                cur.execute("INSERT INTO assignments(task_id,slug) VALUES(%s,%s)",(tid,p["slug"]))
+                if p["telegram_id"]:
+                    queue_message(cur,tid,p["telegram_id"],"assigned",
+                        f"📋 Новая задача #{tid}\n{title}\nДедлайн: {due.astimezone(timezone(timedelta(hours=2))).strftime('%d.%m.%Y %H:%M')} (UTC+2)\nОткрой TL Manager для деталей.")
+            event(cur,tid,ident["telegram_id"],ident["name"],"created",f"Создана задача #{tid}: {title}")
+    return {"id":tid}
+
+
+def change_assignment(raw,taskid,action,note=""):
+    ident=require_identity(raw,"tl")
+    if action not in ("complete","problem"):
+        raise AppError("Неизвестная операция.")
+    note=str(note or "").strip()
+    if action=="problem" and not 1<=len(note)<=2000:
+        raise AppError("Опиши проблему (до 2000 символов).")
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT t.id,t.title,t.due,a.slug,a.status,s.name
+                    FROM tasks t JOIN assignments a ON a.task_id=t.id
+                    JOIN staff s ON s.slug=a.slug
+                    WHERE t.id=%s AND s.telegram_id=%s FOR UPDATE OF a""",
+                    (taskid,ident["telegram_id"]))
+            row=cur.fetchone()
+            if not row: raise AppError("Задача не найдена или тебе не назначена.",404)
+            if row["status"]=="done":
+                raise AppError("Задача уже выполнена.")
+            new_status="done" if action=="complete" else "blocked"
+            cur.execute("""UPDATE assignments SET status=%s,note=%s,completed_at=%s,
+                        updated_at=NOW() WHERE task_id=%s AND slug=%s""",
+                (new_status,None if action=="complete" else note,
+                 datetime.now(timezone.utc) if action=="complete" else None,
+                 taskid,row["slug"]))
+            past_due=row["due"]<datetime.now(timezone.utc)
+            message=(f"{ident['name']}: задача #{taskid} {'выполнена с опозданием' if past_due else 'выполнена'}"
+                 if action=="complete" else
+                 f"{ident['name']}: проблема в задаче #{taskid} — {note}")
+            event(cur,taskid,ident["telegram_id"],ident["name"],new_status,message)
+            for aid in admin_ids():
+                queue_message(cur,taskid,aid,f"{new_status}_{ident['telegram_id']}",message)
+    return {"ok":True}
+
+
+def tg_call(method, payload):
+    token=os.environ.get("BOT_TOKEN","").strip()
+    if not token:return False
+    req=Request("https://api.telegram.org/bot"+token+"/"+method,
+                data=json.dumps(payload,ensure_ascii=False).encode("utf-8"),
+                headers={"Content-Type":"application/json"},method="POST")
+    try:
+        with urlopen(req,timeout=8) as response:
+            return bool(json.loads(response.read().decode()).get("ok"))
+    except (HTTPError,URLError,TimeoutError,ValueError):
+        LOG.warning("Telegram API request failed: %s",method)
+        return False
+
+
+def bot_update(update):
+    if not isinstance(update,dict):return
+    msg=update.get("message")
+    if not isinstance(msg,dict) or msg.get("chat",{}).get("type")!="private":
+        return
+    who=msg.get("from") or {}
+    chat=msg["chat"].get("id")
+    if not isinstance(chat,int) or chat!=who.get("id"):return
+    raw=msg.get("text") or ""
+    if not raw.startswith("/start") and not raw.startswith("/help"):return
+    with db() as conn:
+        identity=resolve_identity(who,conn)
+        if identity["role"]=="tl":
+            with conn.cursor() as cur:
+                cur.execute("UPDATE staff SET chat_ready=TRUE WHERE telegram_id=%s",(chat,))
+    base=os.environ.get("APP_BASE_URL","").rstrip("/")
+    message=("✅ Telegram-бот подключён. Теперь сюда могут приходить поручения и напоминания."
+             if identity["role"]!="pending" else
+             "Аккаунт пока не включён в список TL/руководителей.")
+    payload={"chat_id":chat,"text":message}
+    if base and identity["role"]!="pending":
+        payload["reply_markup"]={"inline_keyboard":[[{"text":"Открыть TL Manager",
+                                                        "web_app":{"url":base}}]]}
+    tg_call("sendMessage",payload)
+
+
+def send_due_notifications():
+    now=datetime.now(timezone.utc)
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT t.id,t.title,t.due,s.telegram_id,a.status FROM tasks t
+                        JOIN assignments a ON a.task_id=t.id JOIN staff s ON s.slug=a.slug
+                        WHERE a.status!='done' AND s.telegram_id IS NOT NULL AND s.chat_ready=TRUE""")
+            for r in cur.fetchall():
+                left=(r["due"]-now).total_seconds()
+                if left>86400:continue
+                if left>7200:kind="before_24h";label="⏳ До дедлайна менее 24 часов"
+                elif left>0:kind="before_2h";label="🚨 До дедлайна менее 2 часов"
+                else:
+                    count=int(-left//14400)
+                    kind=f"overdue_{count}"
+                    label="🔴 Дедлайн просрочен" if count==0 else f"🔴 Просрочка: {count*4}+ часов"
+                queue_message(cur,r["id"],r["telegram_id"],kind,
+                              f"{label}\nЗадача #{r['id']}: {r['title']}\nОткрой TL Manager.")
+
+
+def deliver_notifications():
+    # Work is claimed transactionally. SKIP LOCKED prevents simultaneous workers double sending.
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT id,recipient_id,body,attempts FROM notifications
+              WHERE sent_at IS NULL AND next_attempt_at<=NOW()
+              ORDER BY id LIMIT 15 FOR UPDATE SKIP LOCKED""")
+            for item in cur.fetchall():
+                success=tg_call("sendMessage",{"chat_id":item["recipient_id"],"text":item["body"]})
+                if success:
+                    cur.execute("UPDATE notifications SET sent_at=NOW() WHERE id=%s",(item["id"],))
+                else:
+                    attempts=item["attempts"]+1
+                    delay=min(3600,max(120,2**min(attempts,10)))
+                    cur.execute("""UPDATE notifications
+                        SET attempts=%s,next_attempt_at=NOW()+(%s * INTERVAL '1 second')
+                        WHERE id=%s""",(attempts,delay,item["id"]))
+
+
+def background_worker(stop):
+    while not stop.wait(45):
+        try:
+            send_due_notifications()
+            deliver_notifications()
+        except Exception:
+            LOG.exception("Notification worker error")
+
+
+def configure_webhook():
+    base=os.environ.get("APP_BASE_URL","").strip().rstrip("/")
+    secret=os.environ.get("TELEGRAM_WEBHOOK_SECRET","").strip()
+    if not base or not secret:
+        LOG.warning("Webhook not configured: APP_BASE_URL/TELEGRAM_WEBHOOK_SECRET missing")
+        return
+    if not base.startswith("https://"):
+        LOG.error("APP_BASE_URL must be https")
+        return
+    if not tg_call("setWebhook",{"url":base+"/api/telegram/webhook",
+                                 "secret_token":secret,"allowed_updates":["message"]}):
+        LOG.warning("Telegram webhook setup failed")
+    else:LOG.info("Telegram webhook configured")
+
+
+def start_worker():
+    stop=threading.Event()
+    def run():
+        # Retry on startup when db temporarily cannot be reached.
+        for _ in range(20):
+            try:
+                init_schema()
+                break
+            except Exception:
+                LOG.warning("Database not ready yet")
+                if stop.wait(15):return
+        else:
+            LOG.error("Database setup failed; check DATABASE_URL in Railway")
+            return
+        configure_webhook()
+        background_worker(stop)
+    threading.Thread(target=run,name="tl-notifications",daemon=True).start()
+    return stop
