@@ -351,7 +351,7 @@ def bot_update(update):
         if identity["role"]=="tl":
             with conn.cursor() as cur:
                 cur.execute("UPDATE staff SET chat_ready=TRUE WHERE telegram_id=%s",(chat,))
-    base=os.environ.get("APP_BASE_URL","").rstrip("/")
+    base=app_base_url()
     message=("✅ Telegram-бот подключён. Теперь сюда могут приходить поручения и напоминания."
              if identity["role"]!="pending" else
              "Аккаунт пока не включён в список TL/руководителей.")
@@ -410,9 +410,23 @@ def background_worker(stop):
             LOG.exception("Notification worker error")
 
 
+def app_base_url():
+    return (os.environ.get("APP_BASE_URL") or
+            ("https://"+os.environ["RAILWAY_PUBLIC_DOMAIN"]
+             if os.environ.get("RAILWAY_PUBLIC_DOMAIN") else
+             "https://tl-manager-production-35f1c89c.up.railway.app")).strip().rstrip("/")
+
+
+def webhook_secret():
+    custom=os.environ.get("TELEGRAM_WEBHOOK_SECRET","").strip()
+    token=os.environ.get("BOT_TOKEN","").strip()
+    if custom:return custom
+    return hmac.new(token.encode(),b"tl-manager:telegram-webhook",hashlib.sha256).hexdigest() if token else ""
+
+
 def configure_webhook():
-    base=os.environ.get("APP_BASE_URL","").strip().rstrip("/")
-    secret=os.environ.get("TELEGRAM_WEBHOOK_SECRET","").strip()
+    base=app_base_url()
+    secret=webhook_secret()
     if not base or not secret:
         LOG.warning("Webhook not configured: APP_BASE_URL/TELEGRAM_WEBHOOK_SECRET missing")
         return
