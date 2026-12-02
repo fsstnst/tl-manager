@@ -234,6 +234,9 @@ body { background:#f7faf8; }
 .bonus-table tfoot td{background:#f0f8f2;font-weight:700}
 @media(max-width:650px){.bonus-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.bonus-totals strong{font-size:21px}}
 
+
+.bonus-kpi-card{border-color:#83ceb4!important;background:#effbf5!important}
+.bonus-kpi-card strong,.bonus-kpi-value{color:#087a60!important;font-weight:850}
 </style>
 </head>
 <body>
@@ -458,8 +461,8 @@ function reports(){
        '<tr><td><strong>'+esc(p.name)+'</strong><div class="smallinfo">'+flagFor(p.direction)+' '+directionLabel(p.direction)+'</div></td>'+
        '<td>'+p.assigned+'</td><td>'+p.completed+'</td>'+
        '<td>'+p.completed_late+'</td><td>'+p.pending+'</td><td>'+p.overdue+'</td>'+
-       '<td><strong>'+percent(p.completion_pct)+'</strong></td>'+
-       '<td>'+percent(p.on_time_pct)+'</td></tr>'
+       '<td><strong class="bonus-kpi-value">'+percent(p.bonus_pct)+'</strong></td>'+
+       '<td>'+percent(p.completion_pct)+'</td></tr>'
     ).join('');
     body='<div class="bonus-note">'+
      (data.provisional?'Результат предварительный: месяц ещё не завершён.':'Период завершён. Результат рассчитан по состоянию на конец месяца.')+
@@ -467,25 +470,25 @@ function reports(){
     '<div class="bonus-totals">'+
       '<div><small>Назначений TL</small><strong>'+(total.assigned||0)+'</strong></div>'+
       '<div><small>Выполнено</small><strong>'+(total.completed||0)+'</strong></div>'+
-      '<div><small>Процент выполнения</small><strong>'+percent(total.completion_pct)+'</strong></div>'+
-      '<div><small>Выполнено в срок</small><strong>'+percent(total.on_time_pct)+'</strong></div></div>'+
+      '<div class="bonus-kpi-card"><small>Бонусный KPI · выполнено в срок</small><strong>'+percent(total.bonus_pct)+'</strong></div>'+
+      '<div><small>Общий % закрытых задач</small><strong>'+percent(total.completion_pct)+'</strong></div></div>'+
     '<div class="panel"><div class="panelpad">'+
-     '<div class="panelhead"><h3>Процент выполнения по TL за месяц</h3></div>'+
+     '<div class="panelhead"><h3>Бонусный KPI по TL · % выполнения в срок</h3></div>'+
      '<div class="bonus-table-scroll"><table class="bonus-table">'+
       '<thead><tr><th>Тимлид</th><th>Всего</th><th>Готово</th>'+
-      '<th>С опозданием</th><th>Не закрыто</th><th>Просрочено</th><th>% выполнения</th><th>% в срок</th></tr></thead>'+
+      '<th>С опозданием</th><th>Не закрыто</th><th>Просрочено</th><th>Бонусный KPI · % в срок</th><th>Общий % закрытия</th></tr></thead>'+
       '<tbody>'+tablerows+'</tbody>'+
       '<tfoot><tr><td><strong>Итого</strong></td><td>'+(total.assigned||0)+'</td>'+
        '<td>'+(total.completed||0)+'</td><td>'+(total.completed_late||0)+'</td>'+
        '<td>'+(total.pending||0)+'</td><td>'+(total.overdue||0)+'</td>'+
-       '<td><strong>'+percent(total.completion_pct)+'</strong></td>'+
-       '<td>'+percent(total.on_time_pct)+'</td></tr></tfoot>'+
+       '<td><strong class="bonus-kpi-value">'+percent(total.bonus_pct)+'</strong></td>'+
+       '<td>'+percent(total.completion_pct)+'</td></tr></tfoot>'+
      '</table></div>'+
      '<p class="smallinfo" style="margin-top:15px">'+
-      '<strong>% выполнения</strong> = закрыто до конца выбранного месяца / все назначения со сроком в этом месяце × 100. '+
-      '<strong>% в срок</strong> = закрыто до согласованного дедлайна / все назначения × 100. '+
-      'Общая задача учитывается отдельно для каждого TL.</p>'+
-     '<p class="smallinfo">Показатель для рассмотрения бонуса, а не автоматический расчёт выплаты. '+
+      '<strong>Бонусный KPI</strong> = задачи, выполненные до согласованного дедлайна / все назначения со сроком в этом месяце × 100. '+
+      'Задача, выполненная после дедлайна, не увеличивает бонусный KPI. '+
+      'Общий % закрытия приведён для справки. Общая задача учитывается отдельно для каждого TL.</p>'+
+     '<p class="smallinfo">Основной показатель для расчёта бонуса — % задач в срок. Сумма выплаты автоматически не вычисляется. '+
      'Удалённые руководителем ошибочные задачи в статистику не включаются.</p></div></div>';
  }
  return head('Аналитика команды','Monthly TL performance',
