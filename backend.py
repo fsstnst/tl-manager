@@ -314,6 +314,12 @@ def change_assignment(raw,taskid,action,note=""):
                 (new_status,None if action=="complete" else note,
                  datetime.now(timezone.utc) if action=="complete" else None,
                  taskid,row["slug"]))
+            if new_status=="done":
+                # Never deliver an obsolete overdue reminder after the task is completed.
+                cur.execute("""DELETE FROM notifications WHERE task_id=%s
+                    AND recipient_id=%s AND sent_at IS NULL
+                    AND (kind LIKE 'before_%' OR kind LIKE 'overdue_%')""",
+                    (taskid,ident["telegram_id"]))
             past_due=row["due"]<datetime.now(timezone.utc)
             message=(f"{ident['name']}: задача #{taskid} {'выполнена с опозданием' if past_due else 'выполнена'}"
                  if action=="complete" else
