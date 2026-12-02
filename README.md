@@ -6,7 +6,7 @@ Telegram Mini App for 3 administrators and 9 team leads in the Ukraine/Poland wo
 
 - Signed Telegram Mini App `initData` verification on **every** authenticated API call.
 - Manager access from `ADMIN_TELEGRAM_IDS`; nine TLs bound to fixed numeric Telegram IDs upon first verified login. Admins see both directions; TLs only their own assignments.
-- PostgreSQL tasks, per-TL completion/problems, timestamps, event history and CSV report. New database starts **empty**, with no demo tasks.
+- PostgreSQL tasks, per-TL completion/problems, timestamps and event history. Managers can edit task details and assignees or soft-delete an incorrectly created task. Changes and deletion are audit-logged. Deleted tasks are omitted from active views, deadline reminders and bonus reports.
 - Telegram bot `/start` webhook registration; new-task messages, manager notifications on completion/issues, overdue alerts and reminders at ~24h, ~2h, deadline and each ~4 hours. Worker checks approximately every 45 seconds.
 - Existing responsive design and Shrek status images. CSAT and demo selectors removed.
 
@@ -40,9 +40,13 @@ Telegram Mini App for 3 administrators and 9 team leads in the Ukraine/Poland wo
 
 ### Reports and future integrations
 
-Current reporting is **live dashboard plus CSV export**. Direct Google Sheets synchronization is **not yet implemented**. Schedule integration should only be enabled after a service account, access rules and destination spreadsheet are agreed.
+Monthly manager reporting uses a separate PostgreSQL-backed per-TL scorecard. Select a month from November 2026 onward and optionally filter UA/PL; the table and its **CSV for bonus review** contain assigned, completed, completed on time, late-completed, unfinished and overdue counts, as well as **completion percentage** and **on-time percentage**.
 
-Recurring tasks and editing/deleting existing tasks have **not** been implemented; do not mistake the UI for those capabilities.
+The cohort is each TL assignment whose **effective (possibly manager-approved) deadline falls in the selected month in Europe/Kyiv**. One task assigned to 3 TLs contributes one assignment to each. The default completion numerator is assignments completed **by the end of that month**, denominator is all assignments due in that month. On-time numerator counts only those completed by their own due time. A month in progress is **provisional**; an employee with zero assignments shows **—**, not an invented percentage. Moving or deleting tasks can affect historical reports; edits/deletions have audit snapshots, but **final monthly payroll snapshot / cutoff locking has NOT been implemented**.
+
+No automatic bonus payout or bonus coefficient is applied. Payroll policy, minimum task counts, exceptions, quality thresholds and approval of final monthly scores should be specified before the numbers determine money. Direct Google Sheets synchronization is **not yet implemented**; CSV export is available. Schedule integration is not part of the app.
+
+Recurring tasks are **not implemented**. Editing a task cannot change its country; create a new task instead.
 
 For production, turn on Postgres automated backups, review Railway billing and restrict repository visibility if appropriate. Bot-token secrets remain in Railway Variables, never in source.
 
