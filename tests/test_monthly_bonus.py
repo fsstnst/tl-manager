@@ -52,6 +52,8 @@ class BonusReportTests(unittest.TestCase):
         self.assertEqual(yan["completed_late"],1)
         self.assertEqual(yan["completion_pct"],100.0)
         self.assertEqual(yan["on_time_pct"],50.0)
+        self.assertEqual(yan["bonus_pct"],50.0)
+        self.assertEqual(result["bonus_kpi"],"on_time_pct")
         edik=by_name["e_koliesnikovgb"]
         self.assertEqual(edik["assigned"],1)
         self.assertEqual(edik["completed"],0)
