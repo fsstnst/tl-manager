@@ -101,6 +101,30 @@ def init_schema():
                 UNIQUE(task_id,recipient_id,kind)
             );
             """)
+            # Backward-compatible migrations: existing tasks and TL assignments are retained.
+            cur.execute("ALTER TABLE assignments ADD COLUMN IF NOT EXISTS due_override TIMESTAMPTZ")
+            cur.execute("ALTER TABLE assignments ADD COLUMN IF NOT EXISTS reminder_epoch INT NOT NULL DEFAULT 0")
+            cur.execute("""
+              CREATE TABLE IF NOT EXISTS extension_requests (
+                id BIGSERIAL PRIMARY KEY,
+                task_id BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                slug TEXT NOT NULL REFERENCES staff(slug),
+                requester_id BIGINT NOT NULL,
+                reason TEXT NOT NULL,
+                original_due TIMESTAMPTZ NOT NULL,
+                proposed_due TIMESTAMPTZ NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending'
+                    CHECK(status IN ('pending','approved','rejected')),
+                requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                decided_by BIGINT,
+                decided_by_name TEXT,
+                decided_at TIMESTAMPTZ
+              )
+            """)
+            cur.execute("""
+              CREATE UNIQUE INDEX IF NOT EXISTS one_pending_extension_per_assignee
+              ON extension_requests(task_id, slug) WHERE status='pending'
+            """)
             for slug,(name,direction) in TEAM.items():
                 cur.execute("""INSERT INTO staff(slug,name,direction) VALUES(%s,%s,%s)
                     ON CONFLICT(slug) DO UPDATE SET name=EXCLUDED.name,direction=EXCLUDED.direction""",
