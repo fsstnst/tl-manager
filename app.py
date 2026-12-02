@@ -121,8 +121,8 @@ class Handler(SimpleHTTPRequestHandler):
                 buff=io.StringIO()
                 writer=csv.writer(buff)
                 writer.writerow([
-                    "month","direction","TL","assigned","completed_by_month_end",
-                    "completion_percent","completed_on_time","on_time_percent",
+                    "month","direction","TL","assigned","completed_on_time",
+                    "bonus_kpi_on_time_percent","completed_by_month_end","completion_percent_info",
                     "completed_late_in_month","uncompleted_at_month_end",
                     "overdue_at_month_end","completed_after_month_end","provisional"
                 ])
@@ -132,18 +132,18 @@ class Handler(SimpleHTTPRequestHandler):
                 for row in report["people"]:
                     writer.writerow([
                       report["month"],row["direction"],safe_spreadsheet(row["name"]),
-                      row["assigned"],row["completed"],
-                      row["completion_pct"] if row["completion_pct"] is not None else "",
-                      row["on_time"],row["on_time_pct"] if row["on_time_pct"] is not None else "",
+                      row["assigned"],row["on_time"],
+                      row["bonus_pct"] if row["bonus_pct"] is not None else "",
+                      row["completed"],row["completion_pct"] if row["completion_pct"] is not None else "",
                       row["completed_late"],row["pending"],row["overdue"],
                       row["completed_after_month"],report["provisional"]
                     ])
                 total=report["totals"]
                 writer.writerow([
                     report["month"],report["direction"],"TOTAL",
-                    total["assigned"],total["completed"],
-                    total["completion_pct"] if total["completion_pct"] is not None else "",
-                    total["on_time"],total["on_time_pct"] if total["on_time_pct"] is not None else "",
+                    total["assigned"],total["on_time"],
+                    total["bonus_pct"] if total["bonus_pct"] is not None else "",
+                    total["completed"],total["completion_pct"] if total["completion_pct"] is not None else "",
                     total["completed_late"],total["pending"],total["overdue"],
                     total["completed_after_month"],report["provisional"]
                 ])
