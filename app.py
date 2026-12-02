@@ -9,6 +9,7 @@ import hmac
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import backend
 
@@ -102,6 +103,64 @@ class Handler(SimpleHTTPRequestHandler):
             return self.wfile.write(b"ok\n")
         if path=="/api/bootstrap":
             return self.handle_api(lambda:backend.bootstrap(self.auth_header()))
+        if path=="/api/bonus-report":
+            def bonus_view():
+                query=parse_qs(urlsplit(self.path).query)
+                return backend.monthly_bonus_report(
+                    self.auth_header(),
+                    query.get("month",[""])[0],
+                    query.get("direction",["all"])[0])
+            return self.handle_api(bonus_view)
+        if path=="/api/bonus.csv":
+            try:
+                query=parse_qs(urlsplit(self.path).query)
+                report=backend.monthly_bonus_report(
+                    self.auth_header(),
+                    query.get("month",[""])[0],
+                    query.get("direction",["all"])[0])
+                buff=io.StringIO()
+                writer=csv.writer(buff)
+                writer.writerow([
+                    "month","direction","TL","assigned","completed_by_month_end",
+                    "completion_percent","completed_on_time","on_time_percent",
+                    "completed_late_in_month","uncompleted_at_month_end",
+                    "overdue_at_month_end","completed_after_month_end","provisional"
+                ])
+                def safe_spreadsheet(value):
+                    value=str(value if value is not None else "")
+                    return "'"+value if value and value[0] in "=+-@\t\r\n" else value
+                for row in report["people"]:
+                    writer.writerow([
+                      report["month"],row["direction"],safe_spreadsheet(row["name"]),
+                      row["assigned"],row["completed"],
+                      row["completion_pct"] if row["completion_pct"] is not None else "",
+                      row["on_time"],row["on_time_pct"] if row["on_time_pct"] is not None else "",
+                      row["completed_late"],row["pending"],row["overdue"],
+                      row["completed_after_month"],report["provisional"]
+                    ])
+                total=report["totals"]
+                writer.writerow([
+                    report["month"],report["direction"],"TOTAL",
+                    total["assigned"],total["completed"],
+                    total["completion_pct"] if total["completion_pct"] is not None else "",
+                    total["on_time"],total["on_time_pct"] if total["on_time_pct"] is not None else "",
+                    total["completed_late"],total["pending"],total["overdue"],
+                    total["completed_after_month"],report["provisional"]
+                ])
+                payload=("\ufeff"+buff.getvalue()).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type","text/csv; charset=utf-8")
+                self.send_header("Content-Disposition",
+                    f'attachment; filename="tl_bonus_{report["month"]}_{report["direction"]}.csv"')
+                self.send_header("Content-Length",str(len(payload)))
+                self.send_header("Cache-Control","no-store")
+                self.end_headers()
+                return self.wfile.write(payload)
+            except backend.AppError as err:
+                return self.json_response(err.code,{"error":str(err)})
+            except Exception:
+                logging.exception("Bonus CSV export failed")
+                return self.json_response(500,{"error":"Не удалось сформировать отчёт для бонуса."})
         if path=="/api/export.csv":
             try:
                 view=backend.bootstrap(self.auth_header())
