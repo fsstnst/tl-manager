@@ -412,8 +412,11 @@ function reportMonths(){
  const current=new Date();
  let endIndex=Math.max((current.getFullYear()-startYear)*12+current.getMonth()+1+12,2);
  for(const task of tasks){
-   const key=monthKey(task.due);
-   if(key){const [year,month]=key.split('-').map(Number);endIndex=Math.max(endIndex,(year-startYear)*12+month-startMonth+1);}
+   const deadlines=[task.due,...task.assignments.map(a=>effectiveDue(task,a))];
+   for(const due of deadlines){
+     const key=monthKey(due);
+     if(key){const [year,month]=key.split('-').map(Number);endIndex=Math.max(endIndex,(year-startYear)*12+month-startMonth+1);}
+   }
  }
  endIndex=Math.min(endIndex,72);
  let options=[];
