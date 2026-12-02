@@ -520,7 +520,7 @@ let task=tasks.find(t=>t.id===state.modal);if(!task)return '';const a=state.role
 
 function render(){document.querySelectorAll('[data-role]').forEach(b=>b.classList.toggle('on',b.dataset.role===state.role));document.querySelectorAll('[data-preview]').forEach(b=>b.classList.toggle('on',b.dataset.preview===state.device));frame.className='frame '+(state.device==='phone'?'phone':'');let page=state.page;if(state.role==='tl'&&['create','team'].includes(page))page='home';let main=({home,tasks:tasksPage,create:createPage,team:teamPage,reports,profile})[page]||home;app.innerHTML=`${side()}<div class="workspace">${topbar()}<main class="main-scroll">${state.role==='tl'&&state.botReady===false?'<div class="notice" style="margin-bottom:14px">🔔 Чтобы получать уведомления, открой чат @TLTaskManager_bot и отправь команду /start, затем открой Mini App заново.</div>':''}${scopeBar()}${main()}</main>${bottomnav()}</div>${modal()}${state.toast?`<div class="toast">${esc(state.toast)}</div>`:''}`;}
 function toast(msg){state.toast=msg;render();setTimeout(()=>{state.toast='';render()},2400)}
-function nav(page){if(page==='create'&&state.role==='admin'&&state.scope!=='all'){state.draft.direction=state.scope;state.draft.selected=peopleFor(state.scope).slice(0,1)}state.page=page;state.filter=page==='tasks'?'active':'all';state.query='';state.modal=null;render();app.querySelector('.main-scroll')?.scrollTo(0,0)}
+function nav(page){if(page==='create'&&state.role==='admin'&&state.scope!=='all'){state.draft.direction=state.scope;state.draft.selected=peopleFor(state.scope).slice(0,1)}state.page=page;state.filter=page==='tasks'?'active':'all';state.query='';state.modal=null;render();app.querySelector('.main-scroll')?.scrollTo(0,0);if(page==='reports'&&state.role==='admin')loadBonusReport()}
 
 async function apiRequest(path,body=null){
  const raw=window.Telegram?.WebApp?.initData;
@@ -540,19 +540,39 @@ async function reloadTasks(){
  state.botReady=data.bot_notifications_enabled;
  render();
 }
-async function downloadReport(){
+
+async function loadBonusReport(){
+ if(state.role!=='admin')return;
+ const requested=++state.bonusVersion;
+ const month=state.reportMonth,direction=state.scope;
+ state.bonusLoading=true;state.bonusError='';state.bonusReport=null;render();
+ try{
+   const path='/api/bonus-report?month='+encodeURIComponent(month)+'&direction='+encodeURIComponent(direction);
+   const data=await apiRequest(path);
+   if(requested!==state.bonusVersion)return;
+   state.bonusReport=data;
+ }catch(err){
+   if(requested!==state.bonusVersion)return;
+   state.bonusError=err.message||'Не удалось загрузить расчёт';
+ }finally{
+   if(requested===state.bonusVersion){state.bonusLoading=false;render();}
+ }
+}
+
+async function downloadReport(kind='tasks'){
  const raw=window.Telegram?.WebApp?.initData;
- const r=await fetch('/api/export.csv',{headers:{'X-Telegram-Init-Data':raw},cache:'no-store'});
+ const requestUrl=kind==='bonus'?'/api/bonus.csv?month='+encodeURIComponent(state.reportMonth)+'&direction='+encodeURIComponent(state.scope):'/api/export.csv';
+ const r=await fetch(requestUrl,{headers:{'X-Telegram-Init-Data':raw},cache:'no-store'});
  if(!r.ok){const e=await r.json().catch(()=>({}));throw new Error(e.error||'Не удалось получить CSV');}
  const blob=await r.blob(),url=URL.createObjectURL(blob);
- const a=document.createElement('a');a.href=url;a.download='tl_tasks.csv';
+ const a=document.createElement('a');a.href=url;a.download=kind==='bonus'?'tl_bonus_'+state.reportMonth+'_'+state.scope+'.csv':'tl_tasks.csv';
  document.body.appendChild(a);a.click();a.remove();
  setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 document.querySelector('#prototype').addEventListener('click',async e=>{
  const b=e.target.closest('button,[data-open],[data-meme-action]');if(!b)return;
  if(b.dataset.nav){nav(b.dataset.nav);return}
- if(b.dataset.scope){state.scope=b.dataset.scope;state.modal=null;render();return}
+ if(b.dataset.scope){state.scope=b.dataset.scope;state.modal=null;render();if(state.page==='reports'&&state.role==='admin')loadBonusReport();return}
  if(b.dataset.direction){state.draft.direction=b.dataset.direction;state.draft.selected=peopleFor(b.dataset.direction).slice(0,1);render();return}
  if(b.dataset.memeAction){state.filter=b.dataset.memeAction;state.page='tasks';state.query='';render();return}
  if(b.dataset.filter){state.filter=b.dataset.filter;render();return}
@@ -604,9 +624,11 @@ document.querySelector('#prototype').addEventListener('click',async e=>{
      await apiRequest('/api/extensions/'+requestId+'/'+action,{});
      await reloadTasks();
      toast(action==='approve'?'✅ Перенос дедлайна одобрен':'❌ Перенос отклонён');
-   } else if(a==='export-csv'){
-     await downloadReport();
+   } else if(a==='export-csv'||a==='export-bonus-csv'){
+     await downloadReport(a==='export-bonus-csv'?'bonus':'tasks');
      toast('Отчёт CSV сформирован');
+   }else if(a==='reload-bonus'){
+     await loadBonusReport();
    }
  } catch(error){
    toast(error.message||'Не удалось выполнить действие');
@@ -615,7 +637,7 @@ document.querySelector('#prototype').addEventListener('click',async e=>{
 
 document.querySelector('#prototype').addEventListener('change',e=>{
  const t=e.target;
- if(t.id==='report-month'){state.reportMonth=t.value;render();return;}
+ if(t.id==='report-month'){state.reportMonth=t.value;loadBonusReport();return;}
  if(t.id==='extension-request-checkbox'){
     const extra=document.querySelector('#extension-extra');
     if(extra)extra.style.display=t.checked?'block':'none';
