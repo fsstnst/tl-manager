@@ -127,6 +127,33 @@
   .meme-photo{height:auto;min-height:0;padding:13px 15px 0}
   .meme-photo img{padding:0;max-height:none;object-fit:contain;height:auto;aspect-ratio:1/1}
 }
+
+/* V8: mobile navigation must keep all five admin items on one row. */
+.frame.phone .bottomnav {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  padding-inline: 4px;
+}
+.frame.phone .bottomnav button {
+  min-width: 0;
+  width: 100%;
+  padding: 5px 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  font-size: 9px;
+  line-height: 1.1;
+}
+.frame.phone .bottomnav button span {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: clip;
+}
+.frame.phone .bottomnav .ico { width: 19px; height: 19px; flex-shrink: 0; }
 </style>
 </head>
 <body>
