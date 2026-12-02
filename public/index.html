@@ -291,7 +291,7 @@ const fmt=(d,withTime=true)=>{const x=new Date(d);return x.toLocaleDateString('r
 const tasks=[];
 const recentEvents=[];
 const pendingExtensions=[];
-const state={memeScenario:'auto',role:'admin',device:'phone',scope:'all',page:'home',filter:'active',reportMonth:(new Date().getFullYear()+'-'+String(new Date().getMonth()+1).padStart(2,'0')),bonusReport:null,bonusLoading:false,bonusError:'',bonusVersion:0,query:'',person:people[0],modal:null,notice:false,toast:'',draft:{title:'',description:'',due:toInputValue(dateOffset(2,18)),priority:'normal',repeat:'none',direction:'ua',selected:['Yan Tsurkan']}};
+const state={memeScenario:'auto',role:'admin',device:'phone',scope:'all',page:'home',filter:'active',reportMonth:(new Date().getFullYear()+'-'+String(new Date().getMonth()+1).padStart(2,'0')),bonusReport:null,bonusLoading:false,bonusError:'',bonusVersion:0,editDraft:null,deleteTaskId:null,query:'',person:people[0],modal:null,notice:false,toast:'',draft:{title:'',description:'',due:toInputValue(dateOffset(2,18)),priority:'normal',repeat:'none',direction:'ua',selected:['Yan Tsurkan']}};
 const I=(name)=>`<svg class="ico"><use href="#i-${name}"></use></svg>`;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const effectiveDue=(task,a)=>a?.due||task.due;
@@ -513,10 +513,48 @@ function modal(){if(!state.modal)return '';if(state.modal==='notifications'){ret
    <button class="btn full" data-action="submit-problem">${I('send')} Отправить руководителям</button>
  </div></div>`;
 }
+
+if(state.modal==='edit'){
+ const d=state.editDraft;
+ if(!d)return '';
+ return '<div class="overlay" data-action="close-overlay"><div class="modal">'+
+    '<button class="x" data-action="close-modal">'+I('close')+'</button>'+
+    '<div class="eyebrow">Редактирование задачи #'+d.id+'</div>'+
+    '<h2>Изменить задачу</h2>'+
+    '<div class="notice">Направление: '+flagFor(d.direction)+' '+directionLabel(d.direction)+
+      '. Оно остаётся прежним. Выполненные отметки у сохранённых TL не сбрасываются.</div>'+
+    '<div class="field"><label>Название *</label><input maxlength="120" data-edit-field="title" value="'+esc(d.title)+'"></div>'+
+    '<div class="field"><label>Описание</label><textarea data-edit-field="description">'+esc(d.description)+'</textarea></div>'+
+    '<div class="field"><label>Исполнители *</label><div class="staffgrid">'+
+      staffFor(d.direction).map(p=>'<label class="staffchoice '+(d.selected.includes(p.name)?'selected':'')+'">'+
+       '<input type="checkbox" data-edit-person="'+esc(p.name)+'" '+(d.selected.includes(p.name)?'checked':'')+'>'+
+       '<span class="staff-label"><strong>'+esc(p.name)+'</strong><small>'+esc(p.username)+'</small></span></label>').join('')+
+    '</div></div>'+
+    '<div class="fieldgrid"><div class="field"><label>Дедлайн *</label><input type="datetime-local" data-edit-field="due" value="'+esc(d.due)+'"></div>'+
+    '<div class="field"><label>Приоритет</label><select data-edit-field="priority">'+
+      [['low','Низкий'],['normal','Обычный'],['high','Высокий']].map(x=>
+       '<option value="'+x[0]+'" '+(d.priority===x[0]?'selected':'')+'>'+x[1]+'</option>').join('')+
+    '</select></div></div>'+
+    '<div class="notice">После сохранения TL получат уведомление об изменениях. Все исправления записываются в историю.</div>'+
+    '<div class="formfoot"><button class="btn ghost" data-action="close-modal">Отмена</button>'+
+      '<button class="btn" data-action="save-edit">✓ Сохранить изменения</button></div></div></div>';
+}
+if(state.modal==='delete'){
+ const task=tasks.find(t=>t.id===state.deleteTaskId);
+ if(!task)return '';
+ return '<div class="overlay" data-action="close-overlay"><div class="modal">'+
+   '<button class="x" data-action="close-modal">'+I('close')+'</button>'+
+   '<div class="eyebrow">Удаление поручения</div><h2>Удалить задачу #'+task.id+'?</h2>'+
+   '<p class="description"><strong>'+esc(task.title)+'</strong></p>'+
+   '<div class="notice">Задача исчезнет у всех TL, её напоминания прекратятся. Сведения о действии останутся в журнале.</div>'+
+   '<div class="formfoot"><button class="btn ghost" data-action="close-modal">Отмена</button>'+
+    '<button class="btn secondary" data-action="delete-task">🗑 Подтвердить удаление</button></div>'+
+   '</div></div>';
+}
 let task=tasks.find(t=>t.id===state.modal);if(!task)return '';const a=state.role==='tl'?selectedAssignee(task):null;const extStatus=state.role==='tl'&&a?.extension?`<div class="notice" style="margin:8px 0 14px">📅 Запрос на перенос до ${fmt(a.extension.proposedDue)} ожидает одобрения руководителя. До решения действует текущий дедлайн.</div>`:'';return `<div class="overlay" data-action="close-overlay"><div class="modal"><button class="x" data-action="close-modal">${I('close')}</button><div class="eyebrow">Задача #${task.id}</div><div class="pills">${pill(statusOf(task))}${task.priority==='high'?'<span class="pill priority">⚑ Высокий приоритет</span>':''}</div><h2>${esc(task.title)}</h2><p class="description">${esc(task.description||'Описание не указано')}</p><div class="detailrow"><span>${I('tag')} Направление</span><strong>${flagFor(task.direction)} ${directionLabel(task.direction)}</strong></div><div class="detailrow"><span>${I('calendar')} Дедлайн</span><strong>${fmt(state.role==='tl'?effectiveDue(task,a):task.due)}</strong></div><div class="detailrow"><span>${I('users')} Постановщик</span><strong>${esc(task.owner)}</strong></div><div class="detailrow"><span>${I('repeat')} Повторение</span><strong>${({none:'Нет',daily:'Каждый день',weekly:'Каждую неделю',monthly:'Каждый месяц'})[task.repeat]}</strong></div>${state.role==='admin'?`<div style="margin-top:20px;font-size:12px;font-weight:820">Исполнители (${task.assignments.length})</div><div class="assignee-list">${task.assignments.map(x=>`<div class="assignee">${avatar(x.name,'sm')}<span class="person">${esc(x.name)} <small style="display:block;color:#91a299;font-size:10px">${esc(usernameByName[x.name])}</small></span><span style="font-size:11px;color:#607970">Срок: ${fmt(effectiveDue(task,x))}</span>
  ${x.extension?`<span class="pill blocked">Перенос ожидает решения</span>
   <div style="font-size:11px;color:#607970">Запрос: ${fmt(x.extension.proposedDue)}</div>`:''}
- ${pillFor(task,x)}</div>`).join('')}</div><div class="notice">Отметки о выполнении ведутся отдельно для каждого TL, даже если задача общая.</div>`:`<div style="margin-top:18px">${extStatus}${a.status==='done'?`<div class="notice">${I('check')} Задача выполнена. Отметка сохранена в базе данных.</div>`:`<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-action="complete" data-task="${task.id}">${I('check')} Выполнено</button><button class="btn secondary" data-action="problem" data-task="${task.id}">${I('alert')} Есть проблема</button></div>`}</div>`}</div></div>`}
+ ${pillFor(task,x)}</div>`).join('')}</div><div class="notice">Отметки о выполнении ведутся отдельно для каждого TL, даже если задача общая.</div><div class="formfoot" style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn secondary" data-action="open-edit" data-task="${task.id}">✎ Редактировать</button><button class="btn ghost" data-action="ask-delete" data-task="${task.id}">🗑 Удалить</button></div>`:`<div style="margin-top:18px">${extStatus}${a.status==='done'?`<div class="notice">${I('check')} Задача выполнена. Отметка сохранена в базе данных.</div>`:`<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-action="complete" data-task="${task.id}">${I('check')} Выполнено</button><button class="btn secondary" data-action="problem" data-task="${task.id}">${I('alert')} Есть проблема</button></div>`}</div>`}</div></div>`}
 
 function render(){document.querySelectorAll('[data-role]').forEach(b=>b.classList.toggle('on',b.dataset.role===state.role));document.querySelectorAll('[data-preview]').forEach(b=>b.classList.toggle('on',b.dataset.preview===state.device));frame.className='frame '+(state.device==='phone'?'phone':'');let page=state.page;if(state.role==='tl'&&['create','team'].includes(page))page='home';let main=({home,tasks:tasksPage,create:createPage,team:teamPage,reports,profile})[page]||home;app.innerHTML=`${side()}<div class="workspace">${topbar()}<main class="main-scroll">${state.role==='tl'&&state.botReady===false?'<div class="notice" style="margin-bottom:14px">🔔 Чтобы получать уведомления, открой чат @TLTaskManager_bot и отправь команду /start, затем открой Mini App заново.</div>':''}${scopeBar()}${main()}</main>${bottomnav()}</div>${modal()}${state.toast?`<div class="toast">${esc(state.toast)}</div>`:''}`;}
 function toast(msg){state.toast=msg;render();setTimeout(()=>{state.toast='';render()},2400)}
@@ -584,6 +622,19 @@ document.querySelector('#prototype').addEventListener('click',async e=>{
  if(a==='notifications'){state.modal='notifications';render();return}
  if(a==='select-all'){state.draft.selected=state.draft.selected.length===peopleFor(state.draft.direction).length?[]:[...peopleFor(state.draft.direction)];render();return}
  if(a==='problem'){state.problemTask=+b.dataset.task;state.modal='problem';render();return}
+if(a==='open-edit'){
+ if(state.role!=='admin'){toast('Недостаточно прав');return;}
+ const t=tasks.find(x=>x.id===Number(b.dataset.task));
+ if(!t){toast('Задача не найдена');return;}
+ state.editDraft={id:t.id,title:t.title,description:t.description,direction:t.direction,
+    priority:t.priority,due:toInputValue(t.due),selected:t.assignments.map(x=>x.name)};
+ state.modal='edit';render();return;
+}
+if(a==='ask-delete'){
+ if(state.role!=='admin'){toast('Недостаточно прав');return;}
+ state.deleteTaskId=Number(b.dataset.task);state.modal='delete';render();return;
+}
+
  if(state.busy)return;
  state.busy=true;
  try {
@@ -624,6 +675,25 @@ document.querySelector('#prototype').addEventListener('click',async e=>{
      await apiRequest('/api/extensions/'+requestId+'/'+action,{});
      await reloadTasks();
      toast(action==='approve'?'✅ Перенос дедлайна одобрен':'❌ Перенос отклонён');
+   } else if(a==='save-edit'){
+     if(state.role!=='admin'||!state.editDraft)throw new Error('Недостаточно прав');
+     const d=state.editDraft;
+     if(!d.title.trim())throw new Error('Укажи название задачи');
+     if(!d.selected.length)throw new Error('Нужен хотя бы один исполнитель');
+     if(!d.due||Number.isNaN(new Date(d.due).getTime()))throw new Error('Укажи корректный дедлайн');
+     await apiRequest('/api/tasks/'+Number(d.id)+'/edit',{
+       title:d.title.trim(),description:d.description.trim(),direction:d.direction,
+       priority:d.priority,assignees:d.selected,due:new Date(d.due).toISOString()
+     });
+     state.modal=null;state.editDraft=null;
+     await reloadTasks();toast('✅ Задача отредактирована');
+   } else if(a==='delete-task'){
+     if(state.role!=='admin')throw new Error('Недостаточно прав');
+     const id=Number(state.deleteTaskId);
+     if(!id)throw new Error('Выбери задачу');
+     await apiRequest('/api/tasks/'+id+'/delete',{});
+     state.modal=null;state.deleteTaskId=null;
+     await reloadTasks();toast('🗑 Задача удалена, TL получат уведомление');
    } else if(a==='export-csv'||a==='export-bonus-csv'){
      await downloadReport(a==='export-bonus-csv'?'bonus':'tasks');
      toast('Отчёт CSV сформирован');
@@ -643,11 +713,14 @@ document.querySelector('#prototype').addEventListener('change',e=>{
     if(extra)extra.style.display=t.checked?'block':'none';
     return;
  }
+ if(t.dataset.editPerson&&state.editDraft){const p=t.dataset.editPerson;state.editDraft.selected=t.checked?[...new Set([...state.editDraft.selected,p])]:state.editDraft.selected.filter(n=>n!==p);render();return;}
+ if(t.dataset.editField&&state.editDraft){state.editDraft[t.dataset.editField]=t.value;return;}
  if(t.dataset.person){let p=t.dataset.person;state.draft.selected=t.checked?[...new Set([...state.draft.selected,p])]:state.draft.selected.filter(n=>n!==p);render();return}
  if(t.dataset.field){state.draft[t.dataset.field]=t.value;return}
 });
 document.querySelector('#prototype').addEventListener('input',e=>{
  const t=e.target;
+ if(t.dataset.editField&&state.editDraft)state.editDraft[t.dataset.editField]=t.value;
  if(t.dataset.field)state.draft[t.dataset.field]=t.value;
  if(t.id==='task-search'){let pos=t.selectionStart;state.query=t.value;render();let next=document.querySelector('#task-search');if(next){next.focus();try{next.setSelectionRange(pos,pos)}catch(_){}}}
 });
