@@ -331,7 +331,34 @@ function modal(){if(!state.modal)return '';if(state.modal==='notifications'){ret
 function render(){document.querySelectorAll('[data-role]').forEach(b=>b.classList.toggle('on',b.dataset.role===state.role));document.querySelectorAll('[data-preview]').forEach(b=>b.classList.toggle('on',b.dataset.preview===state.device));frame.className='frame '+(state.device==='phone'?'phone':'');let page=state.page;if(state.role==='tl'&&['create','team'].includes(page))page='home';let main=({home,tasks:tasksPage,create:createPage,team:teamPage,reports,profile})[page]||home;app.innerHTML=`${side()}<div class="workspace">${topbar()}<main class="main-scroll">${scopeBar()}${main()}</main>${bottomnav()}</div>${modal()}${state.toast?`<div class="toast">${esc(state.toast)}</div>`:''}`;}
 function toast(msg){state.toast=msg;render();setTimeout(()=>{state.toast='';render()},2400)}
 function nav(page){if(page==='create'&&state.role==='admin'&&state.scope!=='all'){state.draft.direction=state.scope;state.draft.selected=peopleFor(state.scope).slice(0,1)}state.page=page;state.filter='all';state.query='';state.modal=null;render();app.querySelector('.main-scroll')?.scrollTo(0,0)}
-document.querySelector('#prototype').addEventListener('click',e=>{
+
+async function apiRequest(path,body=null){
+ const raw=window.Telegram?.WebApp?.initData;
+ if(!raw)throw new Error('Открой Mini App из бота Telegram.');
+ const options={method:body===null?'GET':'POST',headers:{'X-Telegram-Init-Data':raw},cache:'no-store'};
+ if(body!==null){options.headers['Content-Type']='application/json';options.body=JSON.stringify(body);}
+ const response=await fetch(path,options);
+ const result=await response.json().catch(()=>({error:'Сервер вернул некорректный ответ'}));
+ if(!response.ok)throw new Error(result.error||'Ошибка сервера');
+ return result;
+}
+async function reloadTasks(){
+ const data=await apiRequest('/api/bootstrap');
+ tasks.splice(0,tasks.length,...data.tasks);
+ recentEvents.splice(0,recentEvents.length,...data.events);
+ state.botReady=data.bot_notifications_enabled;
+ render();
+}
+async function downloadReport(){
+ const raw=window.Telegram?.WebApp?.initData;
+ const r=await fetch('/api/export.csv',{headers:{'X-Telegram-Init-Data':raw},cache:'no-store'});
+ if(!r.ok){const e=await r.json().catch(()=>({}));throw new Error(e.error||'Не удалось получить CSV');}
+ const blob=await r.blob(),url=URL.createObjectURL(blob);
+ const a=document.createElement('a');a.href=url;a.download='tl_tasks.csv';
+ document.body.appendChild(a);a.click();a.remove();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+document.querySelector('#prototype').addEventListener('click',async e=>{
  const b=e.target.closest('button,[data-open],[data-meme-action]');if(!b)return;
  if(b.dataset.nav){nav(b.dataset.nav);return}
  if(b.dataset.scope){state.scope=b.dataset.scope;state.modal=null;render();return}
@@ -339,17 +366,49 @@ document.querySelector('#prototype').addEventListener('click',e=>{
  if(b.dataset.memeAction){state.filter=b.dataset.memeAction;state.page='tasks';state.query='';render();return}
  if(b.dataset.filter){state.filter=b.dataset.filter;render();return}
  if(b.dataset.open){state.modal=+b.dataset.open;render();return}
- if(b.dataset.action){const a=b.dataset.action;
-  if(a==='close-modal'||a==='close-overlay'){state.modal=null;render();return}
-  if(a==='fullscreen'){askTelegramFullscreen();return}
-  if(a==='notifications'){state.modal='notifications';render();return}
-  if(a==='select-all'){state.draft.selected=state.draft.selected.length===peopleFor(state.draft.direction).length?[]:[...peopleFor(state.draft.direction)];render();return}
-  if(a==='save-task'){const d=state.draft;if(!d.title.trim())return toast('Укажи название задачи');if(!d.selected.length)return toast('Выбери хотя бы одного TL');if(d.selected.some(n=>directionByName[n]!==d.direction))return toast('Исполнители должны быть из одного направления');if(!d.due||Number.isNaN(new Date(d.due).getTime()))return toast('Выбери корректный дедлайн');let id=Math.max(...tasks.map(t=>t.id))+1;tasks.unshift({id,title:d.title.trim(),description:d.description.trim(),due:new Date(d.due).toISOString(),priority:d.priority,repeat:d.repeat,owner:'Anastasiya',direction:d.direction,created:new Date().toISOString(),assignments:d.selected.map(name=>({name,status:'open',completedAt:null}))});state.draft={title:'',description:'',due:toInputValue(dateOffset(2,18)),priority:'normal',repeat:'none',direction:d.direction,selected:peopleFor(d.direction).slice(0,1)};nav('tasks');toast(`Задача #${id} добавлена в демо`);return}
-  if(a==='complete'){let t=tasks.find(t=>t.id===+b.dataset.task);let assignment=t?.assignments.find(a=>a.name===state.person);if(assignment){assignment.status='done';assignment.completedAt=new Date().toISOString();state.modal=null;state.memeScenario='auto';toast('✅ Задача отмечена выполненной — Шрек доволен');}return}
-  if(a==='problem'){state.problemTask=+b.dataset.task;state.modal='problem';render();return}
-  if(a==='submit-problem'){const note=document.querySelector('#problem-note')?.value?.trim();if(!note)return toast('Добавь описание проблемы');let t=tasks.find(t=>t.id===state.problemTask);let a=t?.assignments.find(a=>a.name===state.person);if(a){a.status='blocked';a.note=note;state.modal=null;toast('Проблема добавлена в демо')}return}
- }
+ if(!b.dataset.action)return;
+ const a=b.dataset.action;
+ if(a==='close-modal'||a==='close-overlay'){state.modal=null;render();return}
+ if(a==='fullscreen'){askTelegramFullscreen();return}
+ if(a==='notifications'){state.modal='notifications';render();return}
+ if(a==='select-all'){state.draft.selected=state.draft.selected.length===peopleFor(state.draft.direction).length?[]:[...peopleFor(state.draft.direction)];render();return}
+ if(a==='problem'){state.problemTask=+b.dataset.task;state.modal='problem';render();return}
+ if(state.busy)return;
+ state.busy=true;
+ try {
+   if(a==='save-task'){
+     if(state.role!=='admin')throw new Error('Нет прав на создание задач');
+     const d=state.draft;
+     if(!d.title.trim())throw new Error('Укажи название задачи');
+     if(!d.selected.length)throw new Error('Выбери хотя бы одного TL');
+     if(!d.due||Number.isNaN(new Date(d.due).getTime()))throw new Error('Выбери корректный дедлайн');
+     const result=await apiRequest('/api/tasks',{
+       title:d.title.trim(),description:d.description.trim(),direction:d.direction,
+       priority:d.priority,assignees:d.selected,due:new Date(d.due).toISOString()
+     });
+     state.draft={title:'',description:'',due:toInputValue(dateOffset(2,18)),priority:'normal',repeat:'none',direction:d.direction,selected:peopleFor(d.direction).slice(0,1)};
+     state.page='tasks';state.filter='all';state.query='';state.modal=null;
+     await reloadTasks();
+     toast('✅ Задача #'+result.id+' создана и сохранена');
+   } else if(a==='complete'){
+     await apiRequest('/api/tasks/'+Number(b.dataset.task)+'/complete',{});
+     state.modal=null;await reloadTasks();
+     toast('✅ Задача выполнена и сохранена');
+   } else if(a==='submit-problem'){
+     const note=document.querySelector('#problem-note')?.value?.trim();
+     if(!note)throw new Error('Добавь описание проблемы');
+     await apiRequest('/api/tasks/'+Number(state.problemTask)+'/problem',{note});
+     state.modal=null;await reloadTasks();
+     toast('✅ Проблема сохранена, руководители получат уведомление');
+   } else if(a==='export-csv'){
+     await downloadReport();
+     toast('Отчёт CSV сформирован');
+   }
+ } catch(error){
+   toast(error.message||'Не удалось выполнить действие');
+ } finally{state.busy=false}
 });
+
 document.querySelector('#prototype').addEventListener('change',e=>{
  const t=e.target;
  if(t.dataset.person){let p=t.dataset.person;state.draft.selected=t.checked?[...new Set([...state.draft.selected,p])]:state.draft.selected.filter(n=>n!==p);render();return}
@@ -395,7 +454,7 @@ async function bootSession() {
   state.page='home';
   state.device=window.innerWidth<=760?'phone':'desktop';
   state.memeScenario='auto';
-  render();
+  await reloadTasks();
  } catch(err) {
   showAuthState('Не получилось войти',err?.message||'Попробуй открыть Mini App ещё раз.');
  }
