@@ -219,6 +219,21 @@ body { background:#f7faf8; }
 .report-month-filter select {width:min(100%,280px);border:1px solid #d8e6dd;border-radius:12px;background:#fff;padding:11px 14px;font-size:14px;color:#183f34;font-weight:750}
 .report-month-filter .smallinfo {font-size:11px}
 
+
+.bonus-note{border:1px solid #dfece4;border-radius:13px;background:#f3f9f5;padding:12px 15px;margin:0 0 16px;font-size:12px;font-weight:700;color:#285844;line-height:1.6}
+.bonus-note span{display:block;font-size:11px;font-weight:450;color:#6e867a}
+.bonus-totals{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:16px}
+.bonus-totals>div{border:1px solid #e1ebe3;border-radius:13px;background:#fff;padding:14px;min-width:0}
+.bonus-totals small{display:block;color:#7a8e82;font-size:11px;margin-bottom:7px}
+.bonus-totals strong{display:block;color:#183c31;font-size:24px}
+.bonus-table-scroll{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.bonus-table{border-collapse:collapse;width:100%;min-width:720px;font-size:12px;color:#254a3c}
+.bonus-table th{font-weight:800;background:#f4f8f5;color:#526c60;text-align:left;white-space:nowrap}
+.bonus-table th,.bonus-table td{padding:12px 10px;border-bottom:1px solid #edf3ee;vertical-align:middle}
+.bonus-table th:first-child,.bonus-table td:first-child{min-width:148px}
+.bonus-table tfoot td{background:#f0f8f2;font-weight:700}
+@media(max-width:650px){.bonus-totals{grid-template-columns:repeat(2,minmax(0,1fr))}.bonus-totals strong{font-size:21px}}
+
 </style>
 </head>
 <body>
@@ -276,7 +291,7 @@ const fmt=(d,withTime=true)=>{const x=new Date(d);return x.toLocaleDateString('r
 const tasks=[];
 const recentEvents=[];
 const pendingExtensions=[];
-const state={memeScenario:'auto',role:'admin',device:'phone',scope:'all',page:'home',filter:'active',reportMonth:(new Date().getFullYear()+'-'+String(new Date().getMonth()+1).padStart(2,'0')),query:'',person:people[0],modal:null,notice:false,toast:'',draft:{title:'',description:'',due:toInputValue(dateOffset(2,18)),priority:'normal',repeat:'none',direction:'ua',selected:['Yan Tsurkan']}};
+const state={memeScenario:'auto',role:'admin',device:'phone',scope:'all',page:'home',filter:'active',reportMonth:(new Date().getFullYear()+'-'+String(new Date().getMonth()+1).padStart(2,'0')),bonusReport:null,bonusLoading:false,bonusError:'',bonusVersion:0,query:'',person:people[0],modal:null,notice:false,toast:'',draft:{title:'',description:'',due:toInputValue(dateOffset(2,18)),priority:'normal',repeat:'none',direction:'ua',selected:['Yan Tsurkan']}};
 const I=(name)=>`<svg class="ico"><use href="#i-${name}"></use></svg>`;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const effectiveDue=(task,a)=>a?.due||task.due;
@@ -410,47 +425,69 @@ function reportMonths(){
  }
  return options;
 }
+
 function reports(){
- const month=state.role==='admin'?state.reportMonth:'all';
- const arr=relevant().filter(t=>month==='all'||monthKey(t.due)===month);
- const finished=arr.filter(t=>statusOf(t)==='done').length;
- const percent=arr.length?Math.round(finished/arr.length*100):0;
- const peopleToShow=state.role==='admin'?peopleFor(state.scope):[state.person];
- const bars=peopleToShow.map(p=>{
-   const own=arr.filter(t=>t.assignments.some(x=>x.name===p));
-   const done=own.filter(t=>t.assignments.find(x=>x.name===p)?.status==='done').length;
-   const pct=own.length?Math.round(100*done/own.length):0;
-   return `<div class="barrow"><span>${flagFor(directionByName[p])} ${esc(p)}</span>
-       <div class="track"><b style="width:${pct}%"></b></div><strong>${pct}%</strong>
-       <small style="color:#7b9286">${done}/${own.length}</small></div>`;
- }).join('');
- const monthControl=state.role==='admin'?
-   `<div class="report-month-filter"><label for="report-month">Месяц дедлайна</label>
-      <select id="report-month" aria-label="Выбрать месяц отчёта">
-        <option value="all" ${month==='all'?'selected':''}>Все месяцы</option>
-        ${reportMonths().map(x=>`<option value="${x.key}" ${month===x.key?'selected':''}>${esc(x.label)}</option>`).join('')}
-      </select>
-      <div class="smallinfo">Задача относится к месяцу своего основного дедлайна</div>
-   </div>`:'';
- const headAction=state.role==='admin'?'<button class="btn" data-action="export-csv">⬇ CSV</button>':'';
- return `${head(state.role==='admin'?'Аналитика команды':'Моя статистика','Task performance',
-       `${directionLabel(state.role==='admin'?state.scope:directionByName[state.person])} · реальные задачи`,headAction)}
-    ${monthControl}
-    ${metrics(arr)}
-    <div class="cols">
-     <div class="panel"><div class="panelpad">
-       <div class="panelhead"><h3>Выполнение по TL</h3><span class="pill open">Live</span></div>
-       ${bars}
-       <p class="smallinfo" style="margin-top:18px">Процент закрытых задач за выбранный период. Просрочка учитывается по фактической дате выполнения.</p>
-     </div></div>
-     <div class="panel"><div class="panelpad">
-       <div class="panelhead"><h3>Общий результат</h3></div>
-       <div style="font-size:44px;font-weight:850;color:#0aa387;letter-spacing:-1px">${percent}%</div>
-       <div class="smallinfo">Задач отмечено выполненными: ${finished} из ${arr.length}</div>
-       <div class="progress" style="height:10px;margin-top:15px"><i style="width:${percent}%"></i></div>
-       <div class="mini-note">CSV выгружается за выбранный месяц и направление.</div>
-     </div></div>
-    </div>`;
+ if(state.role!=='admin'){
+   const arr=relevant(), finished=arr.filter(t=>statusOf(t)==='done').length;
+   const pct=arr.length?Math.round(finished/arr.length*100):null;
+   return head('Моя статистика','Task performance','Личные задачи')+
+     metrics(arr)+'<div class="panel"><div class="panelpad"><h3>Выполнение задач</h3>'+
+     '<div style="font-size:42px;font-weight:850;color:#0aa387">'+(pct===null?'—':pct+'%')+'</div>'+
+     '<div class="smallinfo">'+finished+' выполнено из '+arr.length+' назначенных</div></div></div>';
+ }
+ const month=state.reportMonth;
+ const monthControl='<div class="report-month-filter"><label for="report-month">Месяц дедлайна</label>'+
+  '<select id="report-month" aria-label="Выбрать месяц отчёта">'+
+    reportMonths().map(x=>'<option value="'+x.key+'" '+(month===x.key?'selected':'')+'>'+esc(x.label)+'</option>').join('')+
+  '</select><div class="smallinfo">Отдельный расчёт для каждого TL, с учётом одобренных переносов</div></div>';
+ const headAction='<button class="btn" data-action="export-bonus-csv">⬇ CSV для бонуса</button>';
+ let body='';
+ const data=state.bonusReport;
+ const percent=val=>val===null||val===undefined?'—':Number(val).toLocaleString('ru-RU',{maximumFractionDigits:1})+'%';
+ if(state.bonusLoading){
+    body='<div class="panel"><div class="panelpad">Загружаю результаты за месяц…</div></div>';
+ }else if(state.bonusError){
+    body='<div class="panel"><div class="panelpad">⚠ '+esc(state.bonusError)+' <button class="btn secondary" data-action="reload-bonus">Повторить</button></div></div>';
+ }else if(data){
+    const rows=data.people||[];
+    const total=data.totals||{};
+    const tablerows=rows.map(p=>
+       '<tr><td><strong>'+esc(p.name)+'</strong><div class="smallinfo">'+flagFor(p.direction)+' '+directionLabel(p.direction)+'</div></td>'+
+       '<td>'+p.assigned+'</td><td>'+p.completed+'</td>'+
+       '<td>'+p.completed_late+'</td><td>'+p.pending+'</td><td>'+p.overdue+'</td>'+
+       '<td><strong>'+percent(p.completion_pct)+'</strong></td>'+
+       '<td>'+percent(p.on_time_pct)+'</td></tr>'
+    ).join('');
+    body='<div class="bonus-note">'+
+     (data.provisional?'Результат предварительный: месяц ещё не завершён.':'Период завершён. Результат рассчитан по состоянию на конец месяца.')+
+     '<span>Если у TL не было задач, процент обозначен прочерком «—».</span></div>'+
+    '<div class="bonus-totals">'+
+      '<div><small>Назначений TL</small><strong>'+(total.assigned||0)+'</strong></div>'+
+      '<div><small>Выполнено</small><strong>'+(total.completed||0)+'</strong></div>'+
+      '<div><small>Процент выполнения</small><strong>'+percent(total.completion_pct)+'</strong></div>'+
+      '<div><small>Выполнено в срок</small><strong>'+percent(total.on_time_pct)+'</strong></div></div>'+
+    '<div class="panel"><div class="panelpad">'+
+     '<div class="panelhead"><h3>Процент выполнения по TL за месяц</h3></div>'+
+     '<div class="bonus-table-scroll"><table class="bonus-table">'+
+      '<thead><tr><th>Тимлид</th><th>Всего</th><th>Готово</th>'+
+      '<th>С опозданием</th><th>Не закрыто</th><th>Просрочено</th><th>% выполнения</th><th>% в срок</th></tr></thead>'+
+      '<tbody>'+tablerows+'</tbody>'+
+      '<tfoot><tr><td><strong>Итого</strong></td><td>'+(total.assigned||0)+'</td>'+
+       '<td>'+(total.completed||0)+'</td><td>'+(total.completed_late||0)+'</td>'+
+       '<td>'+(total.pending||0)+'</td><td>'+(total.overdue||0)+'</td>'+
+       '<td><strong>'+percent(total.completion_pct)+'</strong></td>'+
+       '<td>'+percent(total.on_time_pct)+'</td></tr></tfoot>'+
+     '</table></div>'+
+     '<p class="smallinfo" style="margin-top:15px">'+
+      '<strong>% выполнения</strong> = закрыто до конца выбранного месяца / все назначения со сроком в этом месяце × 100. '+
+      '<strong>% в срок</strong> = закрыто до согласованного дедлайна / все назначения × 100. '+
+      'Общая задача учитывается отдельно для каждого TL.</p>'+
+     '<p class="smallinfo">Показатель для рассмотрения бонуса, а не автоматический расчёт выплаты. '+
+     'Удалённые руководителем ошибочные задачи в статистику не включаются.</p></div></div>';
+ }
+ return head('Аналитика команды','Monthly TL performance',
+      directionLabel(state.scope)+' · статистика для расчёта бонусов',headAction)+
+      monthControl+body;
 }
 
 function profile(){return `${head('Профиль тимлида','My account','Просмотр своих задач и профиля')}<div class="panel"><div class="panelpad"><div style="display:flex;align-items:center;gap:12px;margin-bottom:15px">${avatar(state.person,'lg')}<div><strong style="font-size:14px">${esc(state.person)}</strong><div class="smallinfo">${flagFor(directionByName[state.person])} ${directionLabel(directionByName[state.person])} · Team Lead</div><div class="smallinfo">${esc(usernameByName[state.person])}</div></div></div><div class="notice">Кабинет закреплён за твоим Telegram ID. Чтобы получать сообщения и напоминания, отправь /start нашему боту.</div></div></div>`}
