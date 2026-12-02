@@ -181,6 +181,38 @@ body { background:#f7faf8; }
 .phone .topright {gap:7px}
 .phone .fullscreen-toggle {width:32px;height:32px;border-radius:9px}
 
+
+/* Responsive Shrek illustration: full image, deliberately bounded size. */
+.meme-photo { min-width: 0; overflow: hidden; }
+.meme-photo img {
+  width: auto; height: auto; max-width: min(100%, 300px);
+  max-height: 275px; aspect-ratio: auto; object-fit: contain;
+  flex: 0 1 auto; border-radius: 14px;
+}
+.frame.phone .meme-photo {
+  width: 100%; height: auto; min-height: 0; padding: 14px 14px 2px;
+  display: flex; justify-content: center; align-items: center; overflow: hidden;
+}
+.frame.phone .meme-photo img {
+  width: auto; height: auto; max-width: min(100%, 228px);
+  max-height: 228px; aspect-ratio: auto; object-fit: contain; padding: 0;
+}
+@media (max-width:480px){
+  .meme-photo img, .frame.phone .meme-photo img {
+    width: auto; height: auto; max-width: min(100%, 210px);
+    max-height: 210px; aspect-ratio: auto; object-fit: contain;
+  }
+}
+.extension-request-panel { margin: 14px 0; padding: 17px; border: 1px solid #f0debd; border-radius: 15px; background: #fffaf0; }
+.extension-request-panel .ext-row { display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px; }
+.extension-request-panel p { margin: 6px 0; overflow-wrap:anywhere; }
+.extension-request-panel strong { color: #244a3e; }
+.extension-checkbox { display:flex;gap:10px;align-items:center; margin:13px 0; font-weight:700;font-size:13px; }
+.extension-checkbox input { width:18px;height:18px; accent-color:#0ca789; }
+.extension-input { margin-top:12px; }
+.extension-input input { width:100%; box-sizing:border-box; }
+.extension-hint {font-size:12px;color:#6d7f73;line-height:1.5;margin-top:7px}
+
 </style>
 </head>
 <body>
