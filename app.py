@@ -67,7 +67,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path=="/api/tasks":
             return self.handle_api(lambda:backend.create_task(
                 self.auth_header(),self.read_json()))
-        edit_match=re.fullmatch(r"/api/tasks/([1-9]\\d*)/(edit|delete)",path)
+        edit_match=re.fullmatch(r"/api/tasks/([1-9]\d*)/(edit|delete)",path)
         if edit_match:
             task_id=int(edit_match.group(1))
             if edit_match.group(2)=="edit":
