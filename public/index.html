@@ -379,7 +379,7 @@ async function bootSession() {
   const user=await response.json();
   if(!response.ok)throw new Error(user.error||'Не удалось проверить аккаунт Telegram');
   if(user.role==='pending') {
-    showAuthState('Доступ ещё не выдан', 'Этот Telegram-аккаунт не найден среди 9 TL и 3 руководителей. Администратор должен подтвердить доступ.');
+    showAuthState('Доступ ещё не выдан', 'Аккаунт не найден среди 9 TL или руководителей. Твой подтверждённый Telegram ID: '+user.telegram_id+'. Для руководителей этот ID нужно добавить в ADMIN_TELEGRAM_IDS в Railway Variables.');
     return;
   }
   if(!['admin','tl'].includes(user.role))throw new Error('Неизвестная роль');
