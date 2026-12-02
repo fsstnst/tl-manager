@@ -1,152 +1,149 @@
-"""TL Task Manager static preview and verified Telegram Mini App session.
-
-This is not yet a live task manager. No task persistence, notifications or staff approval
-are implemented. Telegram usernames are used for *preview identification only*.
-"""
+"""TL Task Manager: authenticated Mini App + Telegram webhook HTTP service."""
+import csv
+import io
+import json
+import logging
+import os
+import re
+import hmac
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qsl
-import hashlib
-import hmac
-import json
-import os
-import time
 
-WEB_ROOT = Path(__file__).resolve().parent / "public"
+import backend
 
-TEAM_LEADS = {
-    "yantoxic": ("Yan Tsurkan", "ua"),
-    "meeplzc": ("Oleksandr Palii", "ua"),
-    "d_dzvinka": ("Dzvenymyra Dovhaliuk", "ua"),
-    "vl_ad_os": ("Vladyslav Zadorozhnyi", "ua"),
-    "e_koliesnikovgb": ("Eduard Koliesnikov", "ua"),
-    "namidik": ("Dmytro Trukhin", "ua"),
-    "nikgrkv": ("Mykyta Horkavchuk", "pl"),
-    "dmytro_kyryk": ("Dmytro Kyryk", "pl"),
-    "qwertyfix": ("Yuliia Zvenyhorodska", "pl"),
-}
+logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
+WEB_ROOT=Path(__file__).resolve().parent/"public"
 
-
-def validated_telegram_user(init_data, token, max_age=86400):
-    """Verify the Telegram WebApp initData server-side; never trust initDataUnsafe."""
-    if not isinstance(init_data, str) or not init_data or len(init_data) > 16384:
-        raise ValueError("Missing Telegram initData")
-    token = (token or "").strip()
-    if not token:
-        raise RuntimeError("BOT_TOKEN is not configured")
-    pairs = dict(parse_qsl(init_data, keep_blank_values=True))
-    supplied_hash = pairs.pop("hash", "")
-    # HMAC(bot token) validation must include every field except "hash".
-    # Telegram's separate Ed25519 third-party validation excludes "signature",
-    # but that is a DIFFERENT validation algorithm.
-    if not supplied_hash or len(supplied_hash) != 64:
-        raise ValueError("Missing Telegram signature")
-    try:
-        stamp = int(pairs.get("auth_date", "0"))
-    except (TypeError, ValueError) as error:
-        raise ValueError("Invalid auth date") from error
-    now = int(time.time())
-    if stamp > now + 60 or stamp < now - max_age:
-        raise ValueError("Expired Telegram authorization")
-    check_string = "\n".join(f"{key}={value}" for key, value in sorted(pairs.items()))
-    secret = hmac.new(b"WebAppData", token.encode("utf-8"), hashlib.sha256).digest()
-    computed = hmac.new(secret, check_string.encode("utf-8"), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(computed, supplied_hash):
-        raise ValueError("Invalid Telegram signature")
-    try:
-        user = json.loads(pairs["user"])
-        user_id = int(user["id"])
-    except (KeyError, ValueError, TypeError, json.JSONDecodeError) as error:
-        raise ValueError("Missing Telegram user") from error
-    if user_id <= 0:
-        raise ValueError("Invalid Telegram user")
-    return user
-
-
-def identify_user(user):
-    user_id = str(user["id"])
-    admin_ids = {value.strip() for value in os.environ.get("ADMIN_TELEGRAM_IDS", "").split(",") if value.strip()}
-    if user_id in admin_ids:
-        return {
-            "role": "admin",
-            "name": user.get("first_name") or "Руководитель",
-            "telegram_id": user_id,
-            "direction": "all",
-        }
-    username = (user.get("username") or "").strip().lstrip("@").casefold()
-    person = TEAM_LEADS.get(username)
-    if person:
-        return {
-            "role": "tl",
-            "name": person[0],
-            "telegram_id": user_id,
-            "direction": person[1],
-            "username": "@" + username,
-            # Access is preliminary; real tasks will require fixed Telegram ID binding.
-            "preview_only": True,
-        }
-    return {"role": "pending", "name": user.get("first_name") or "Пользователь", "telegram_id": user_id}
-
-
-class StaticApp(SimpleHTTPRequestHandler):
-    def respond_json(self, status, payload):
-        response = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(response)))
-        self.send_header("Cache-Control", "no-store")
+class Handler(SimpleHTTPRequestHandler):
+    def json_response(self,code,body):
+        payload=json.dumps(body,ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type","application/json; charset=utf-8")
+        self.send_header("Content-Length",str(len(payload)))
+        self.send_header("Cache-Control","no-store")
         self.end_headers()
-        self.wfile.write(response)
+        self.wfile.write(payload)
+
+    def read_json(self,limit=20000):
+        try:
+            n=int(self.headers.get("Content-Length","0"))
+            if not 0<n<=limit:raise ValueError
+            data=json.loads(self.rfile.read(n))
+            if not isinstance(data,dict):raise ValueError
+            return data
+        except (ValueError,TypeError,json.JSONDecodeError):
+            raise backend.AppError("Некорректные данные запроса.")
+
+    def auth_header(self):
+        return self.headers.get("X-Telegram-Init-Data","")
+
+    def handle_api(self,func):
+        try:
+            return self.json_response(200,func())
+        except backend.AppError as err:
+            return self.json_response(err.code,{"error":str(err)})
+        except Exception:
+            logging.exception("Unexpected API failure")
+            return self.json_response(500,{"error":"Внутренняя ошибка сервера. Попробуй позже."})
 
     def do_POST(self):
-        if self.path.split("?", 1)[0] != "/api/session":
-            return self.respond_json(404, {"error": "Not found"})
-        try:
-            size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 20000:
-                return self.respond_json(400, {"error": "Invalid request size"})
-            body = json.loads(self.rfile.read(size).decode("utf-8"))
-            user = validated_telegram_user(body.get("initData", ""), os.environ.get("BOT_TOKEN", ""))
-            return self.respond_json(200, identify_user(user))
-        except RuntimeError:
-            return self.respond_json(503, {"error": "Сервис авторизации ещё не настроен: нужен BOT_TOKEN в Railway Variables."})
-        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
-            reason = str(error)
-            # Report safe failure categories only; never log the token or initData.
-            if reason == "Invalid Telegram signature":
-                hint = "Подпись Telegram не совпала. Проверь в Railway Variables, что BOT_TOKEN принадлежит именно @TLTaskManager_bot, затем открой Mini App заново."
-            elif reason == "Expired Telegram authorization":
-                hint = "Срок Telegram-авторизации истёк. Полностью закрой Mini App и открой его заново из чата с ботом."
-            elif reason in ("Missing Telegram initData", "Missing Telegram signature"):
-                hint = "Telegram не передал данные для входа. Запусти Mini App из кнопки в чате @TLTaskManager_bot."
-            else:
-                hint = "Telegram не удалось подтвердить. Закрой и снова открой Mini App; если ошибка повторится, проверь BOT_TOKEN."
-            return self.respond_json(401, {"error": hint})
+        path=self.path.split("?",1)[0]
+        if path=="/api/session":
+            return self.handle_api(lambda:backend.session(self.read_json().get("initData","")))
+        if path=="/api/telegram/webhook":
+            secret=backend.webhook_secret()
+            provided=self.headers.get("X-Telegram-Bot-Api-Secret-Token","")
+            if not secret or not hmac.compare_digest(secret,provided):
+                return self.json_response(403,{"error":"Forbidden"})
+            try:
+                backend.bot_update(self.read_json(limit=30000))
+                return self.json_response(200,{"ok":True})
+            except backend.AppError as e:
+                return self.json_response(e.code,{"error":str(e)})
+            except Exception:
+                logging.exception("Telegram webhook failed")
+                return self.json_response(503,{"error":"Try later"})
+        if path=="/api/tasks":
+            return self.handle_api(lambda:backend.create_task(
+                self.auth_header(),self.read_json()))
+        match=re.fullmatch(r"/api/tasks/([1-9]\d*)/(complete|problem)",path)
+        if match:
+            task_id=int(match.group(1))
+            action=match.group(2)
+            return self.handle_api(lambda:backend.change_assignment(
+                self.auth_header(),task_id,action,self.read_json().get("note","")))
+        return self.json_response(404,{"error":"Not found"})
 
     def do_GET(self):
-        if self.path.split("?", 1)[0] == "/healthz":
+        path=self.path.split("?",1)[0]
+        if path=="/healthz":
             self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Type","text/plain; charset=utf-8")
+            self.send_header("Cache-Control","no-store")
             self.end_headers()
-            self.wfile.write(b"ok\n")
-            return
+            return self.wfile.write(b"ok\n")
+        if path=="/api/bootstrap":
+            return self.handle_api(lambda:backend.bootstrap(self.auth_header()))
+        if path=="/api/export.csv":
+            try:
+                view=backend.bootstrap(self.auth_header())
+                if view["identity"]["role"]!="admin":
+                    raise backend.AppError("Только руководитель может выгружать отчёт.",403)
+                buf=io.StringIO()
+                writer=csv.writer(buf)
+                writer.writerow(["task_id","direction","title","priority","deadline",
+                                 "assignee","status","completed_at","late","note"])
+                def safe(value):
+                    s=str(value if value is not None else "")
+                    return "'"+s if s and s[0] in "=+-@\t\r\n" else s
+                for task in view["tasks"]:
+                    for a in task["assignments"]:
+                        writer.writerow([task["id"],task["direction"],safe(task["title"]),
+                            task["priority"],task["due"],safe(a["name"]),a["status"],
+                            a["completedAt"] or "",
+                            bool(a["completedAt"] and a["completedAt"]>task["due"]),
+                            safe(a["note"] or "")])
+                content=("\ufeff"+buf.getvalue()).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type","text/csv; charset=utf-8")
+                self.send_header("Content-Disposition",'attachment; filename="tl_tasks.csv"')
+                self.send_header("Content-Length",str(len(content)))
+                self.send_header("Cache-Control","no-store")
+                self.end_headers()
+                return self.wfile.write(content)
+            except backend.AppError as e:
+                return self.json_response(e.code,{"error":str(e)})
+            except Exception:
+                logging.exception("CSV export failure")
+                return self.json_response(500,{"error":"Не удалось выгрузить отчёт."})
+        # Nothing under /api may fall through to the static file handler.
+        if path.startswith("/api/"):
+            return self.json_response(404,{"error":"Not found"})
         return super().do_GET()
 
     def end_headers(self):
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Referrer-Policy","strict-origin-when-cross-origin")
+        self.send_header("Cache-Control","no-store")
         return super().end_headers()
 
+    def log_message(self,fmt,*args):
+        # Never emit Telegram initData, bearer secret, task text in access logs.
+        if self.path.startswith("/api/"):
+            logging.info("%s %s %s",self.command,self.path.split("?")[0],args[1] if len(args)>1 else "")
+        else:
+            super().log_message(fmt,*args)
 
 def main():
-    port = int(os.environ.get("PORT", "8080"))
-    server = ThreadingHTTPServer(("0.0.0.0", port), partial(StaticApp, directory=str(WEB_ROOT)))
-    print(f"TL Manager preview listening on 0.0.0.0:{port}", flush=True)
-    server.serve_forever()
+    port=int(os.environ.get("PORT","8080"))
+    stop=backend.start_worker()
+    try:
+        server=ThreadingHTTPServer(("0.0.0.0",port),partial(Handler,directory=str(WEB_ROOT)))
+        logging.info("TL Manager server listening on %s",port)
+        server.serve_forever()
+    finally:
+        stop.set()
 
-
-if __name__ == "__main__":
+if __name__=="__main__":
     main()
