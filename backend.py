@@ -17,6 +17,7 @@ from urllib.error import HTTPError, URLError
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 LOG=logging.getLogger("tlmanager")
 TEAM={
@@ -389,6 +390,178 @@ def parse_extension_due(proposed, current_due):
     if value>now+timedelta(days=730):
         raise AppError("Предложенный срок слишком далеко.")
     return value
+
+
+def admin_task_snapshot(cur, task):
+    cur.execute("""SELECT a.slug,s.name,a.status,a.note,a.completed_at,
+                  a.due_override,a.reminder_epoch,s.telegram_id
+                  FROM assignments a JOIN staff s ON s.slug=a.slug
+                  WHERE a.task_id=%s ORDER BY a.slug""",(task["id"],))
+    people=cur.fetchall()
+    return {
+        "id":task["id"],"title":task["title"],"description":task["description"],
+        "direction":task["direction"],"priority":task["priority"],
+        "due":task["due"].isoformat(),
+        "assignments":[{
+            "slug":x["slug"],"name":x["name"],"status":x["status"],
+            "note":x["note"],"completed_at":x["completed_at"].isoformat() if x["completed_at"] else None,
+            "due_override":x["due_override"].isoformat() if x["due_override"] else None,
+            "reminder_epoch":x["reminder_epoch"],
+        } for x in people]
+    },people
+
+
+def edit_task(raw, taskid, payload):
+    """Managers may correct text, priority, deadline and same-country assignees.
+
+    Preserves existing assignee progress for unchanged people and saves audit snapshots.
+    Changing direction requires a new task to avoid crossing team boundaries.
+    """
+    identity=require_identity(raw,"admin")
+    if not isinstance(payload,dict):
+        raise AppError("Некорректные данные задачи.")
+    title=str(payload.get("title") or "").strip()
+    description=str(payload.get("description") or "").strip()
+    direction=payload.get("direction")
+    priority=payload.get("priority")
+    due_str=payload.get("due")
+    names=payload.get("assignees")
+    if not 1<=len(title)<=120 or len(description)>5000:
+        raise AppError("Название: 1–120 символов, описание — до 5000.")
+    if priority not in ("low","normal","high"):
+        raise AppError("Неверный приоритет.")
+    if not isinstance(names,list) or not 1<=len(names)<=9:
+        raise AppError("Выбери хотя бы одного исполнителя.")
+    if not all(isinstance(x,str) for x in names) or len(set(names))!=len(names):
+        raise AppError("В списке исполнителей есть повторения.")
+    try:
+        due=datetime.fromisoformat(str(due_str).replace("Z","+00:00"))
+        if due.tzinfo is None: raise ValueError("Time zone missing")
+    except (ValueError,TypeError):
+        raise AppError("Укажи корректный дедлайн с часовым поясом.")
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT id,title,description,direction,priority,due
+              FROM tasks WHERE id=%s AND deleted_at IS NULL FOR UPDATE""",(taskid,))
+            old=cur.fetchone()
+            if not old:
+                raise AppError("Задача не найдена или уже удалена.",404)
+            if direction!=old["direction"]:
+                raise AppError("Направление существующей задачи менять нельзя. Создай новую задачу для другого направления.")
+            due_changed=due!=old["due"]
+            if due_changed and (due<=datetime.now(timezone.utc)
+                or due>datetime.now(timezone.utc)+timedelta(days=730)):
+                raise AppError("Новый дедлайн должен быть в будущем (не далее 2 лет).")
+            cur.execute("""SELECT slug,name,direction,telegram_id
+                      FROM staff WHERE name=ANY(%s)""",(names,))
+            people=cur.fetchall()
+            if (len(people)!=len(names)
+                or any(p["direction"]!=old["direction"] for p in people)):
+                raise AppError("Все TL должны принадлежать исходному направлению.")
+            before, old_people=admin_task_snapshot(cur,old)
+            old_slugs={p["slug"] for p in old_people}
+            wanted_slugs={p["slug"] for p in people}
+            removed=old_slugs-wanted_slugs
+            added=wanted_slugs-old_slugs
+            changed=(title!=old["title"] or description!=old["description"]
+                or priority!=old["priority"] or due_changed or bool(removed or added))
+            if not changed:
+                return {"ok":True,"unchanged":True}
+            cur.execute("""UPDATE tasks SET title=%s,description=%s,priority=%s,due=%s
+                      WHERE id=%s""",
+                      (title,description,priority,due,taskid))
+            if removed:
+                cur.execute("""UPDATE extension_requests SET status='cancelled',decided_at=NOW()
+                      WHERE task_id=%s AND slug=ANY(%s) AND status='pending'""",
+                      (taskid,list(removed)))
+                # Prevent old task messages from being delivered to removed TLs.
+                old_recips=[p["telegram_id"] for p in old_people
+                            if p["slug"] in removed and p["telegram_id"]]
+                if old_recips:
+                    cur.execute("""DELETE FROM notifications
+                          WHERE task_id=%s AND recipient_id=ANY(%s) AND sent_at IS NULL""",
+                          (taskid,old_recips))
+                cur.execute("""DELETE FROM assignments
+                      WHERE task_id=%s AND slug=ANY(%s)""",(taskid,list(removed)))
+            if added:
+                for p in people:
+                    if p["slug"] in added:
+                        cur.execute("""INSERT INTO assignments(task_id,slug)
+                                      VALUES(%s,%s)""",(taskid,p["slug"]))
+            if due_changed:
+                # Preserve per-TL manager-approved extensions, but reset pending
+                # requests because the task's base deadline has changed.
+                cur.execute("""UPDATE extension_requests
+                     SET status='cancelled',decided_at=NOW()
+                     WHERE task_id=%s AND status='pending'""",(taskid,))
+            # Cancel stale messages/reminders, then requeue with the new data.
+            cur.execute("""UPDATE assignments
+                   SET reminder_epoch=reminder_epoch+1,updated_at=NOW()
+                   WHERE task_id=%s AND status!='done'""",(taskid,))
+            cur.execute("""DELETE FROM notifications WHERE task_id=%s
+                      AND sent_at IS NULL""",(taskid,))
+            cur.execute("""SELECT s.telegram_id,s.name,a.status,
+                      COALESCE(a.due_override,t.due) AS effective_due
+                      FROM assignments a JOIN staff s ON s.slug=a.slug
+                      JOIN tasks t ON t.id=a.task_id WHERE a.task_id=%s""",(taskid,))
+            for person in cur.fetchall():
+                if person["telegram_id"]:
+                    when=person["effective_due"].astimezone(ZoneInfo("Europe/Kyiv")).strftime("%d.%m.%Y %H:%M")
+                    queue_message(cur,taskid,person["telegram_id"],
+                                  f"edited_{time.time_ns()}",
+                                  f"📝 Задача #{taskid} обновлена\n{title}\nДедлайн: {when} (Киев)\n"
+                                  "Проверь детали в TL Manager.")
+            for person in old_people:
+                if person["slug"] in removed and person["telegram_id"]:
+                    queue_message(cur,taskid,person["telegram_id"],
+                                  f"unassigned_{time.time_ns()}",
+                                  f"ℹ️ Ты снят(а) с задачи #{taskid}: {old['title']}. "
+                                  "Она больше не отображается в твоём кабинете.")
+            cur.execute("""SELECT id,title,description,direction,priority,due
+                FROM tasks WHERE id=%s""",(taskid,))
+            now_row=cur.fetchone()
+            after,_=admin_task_snapshot(cur,now_row)
+            cur.execute("""INSERT INTO task_audit
+                     (task_id,admin_id,admin_name,action,before_data,after_data)
+                     VALUES(%s,%s,%s,'edit',%s,%s)""",
+                     (taskid,identity["telegram_id"],identity["name"],
+                      Jsonb(before),Jsonb(after)))
+            event(cur,taskid,identity["telegram_id"],identity["name"],"edited",
+                  f"{identity['name']} отредактировал(а) задачу #{taskid}: {title}")
+    return {"ok":True,"id":taskid}
+
+
+def delete_task(raw,taskid):
+    """Soft-delete with audit, Telegram cancellation, and optional removal notice."""
+    identity=require_identity(raw,"admin")
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT id,title,description,direction,priority,due
+                FROM tasks WHERE id=%s AND deleted_at IS NULL FOR UPDATE""",(taskid,))
+            task=cur.fetchone()
+            if not task:
+                raise AppError("Задача не найдена или уже удалена.",404)
+            before,people=admin_task_snapshot(cur,task)
+            cur.execute("""UPDATE tasks SET deleted_at=NOW(),deleted_by=%s
+                        WHERE id=%s""",(identity["telegram_id"],taskid))
+            cur.execute("""UPDATE extension_requests
+                        SET status='cancelled',decided_at=NOW()
+                        WHERE task_id=%s AND status='pending'""",(taskid,))
+            cur.execute("DELETE FROM notifications WHERE task_id=%s AND sent_at IS NULL",(taskid,))
+            for person in people:
+                if person["telegram_id"]:
+                    queue_message(cur,taskid,person["telegram_id"],
+                                  f"deleted_{time.time_ns()}",
+                                  f"🗑 Задача #{taskid} отменена руководителем: "
+                                  f"{task['title']}\nВыполнять её больше не нужно.")
+            cur.execute("""INSERT INTO task_audit
+                     (task_id,admin_id,admin_name,action,before_data,after_data)
+                     VALUES(%s,%s,%s,'delete',%s,%s)""",
+                     (taskid,identity["telegram_id"],identity["name"],
+                      Jsonb(before),Jsonb({"deleted":True})))
+            event(cur,taskid,identity["telegram_id"],identity["name"],"deleted",
+                  f"{identity['name']} удалил(а) задачу #{taskid}: {task['title']}")
+    return {"ok":True,"id":taskid}
 
 
 def change_assignment(raw,taskid,action,note="",proposed_due=None):
