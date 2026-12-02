@@ -109,9 +109,9 @@ class Handler(SimpleHTTPRequestHandler):
                 for task in view["tasks"]:
                     for a in task["assignments"]:
                         writer.writerow([task["id"],task["direction"],safe(task["title"]),
-                            task["priority"],task["due"],safe(a["name"]),a["status"],
+                            task["priority"],a.get("due") or task["due"],safe(a["name"]),a["status"],
                             a["completedAt"] or "",
-                            bool(a["completedAt"] and a["completedAt"]>task["due"]),
+                            bool(a["completedAt"] and a["completedAt"]>(a.get("due") or task["due"])),
                             safe(a["note"] or "")])
                 content=("\ufeff"+buf.getvalue()).encode("utf-8")
                 self.send_response(200)
