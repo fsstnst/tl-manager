@@ -176,6 +176,11 @@ body { background:#f7faf8; }
  .frame.phone .meme-hero{width:100%}
  .frame.phone .meme-photo img{max-width:100%;height:auto;object-fit:contain}
 }
+
+.fullscreen-toggle {font-size:21px;font-weight:700;line-height:1;flex-shrink:0}
+.phone .topright {gap:7px}
+.phone .fullscreen-toggle {width:32px;height:32px;border-radius:9px}
+
 </style>
 </head>
 <body>
@@ -259,7 +264,13 @@ const counts=()=>{const arr=relevant();return {open:arr.filter(t=>['open','block
 const labelRole=state.role==='admin'?'Руководитель':'Тимлид';
 function navigation(){return state.role==='admin'?[['home','Обзор','home'],['tasks','Задачи','list'],['create','Создать','plus'],['team','Команда','users'],['reports','Отчёты','chart']]:[['home','Главная','home'],['tasks','Мои задачи','list'],['reports','Статистика','chart'],['profile','Профиль','users']];}
 function side(){let nav=navigation();return `<aside class="side"><div class="logo"><div class="mark"><span>✓</span></div><div class="brand">taskflow<br><small>GLOVO OPS</small></div></div><div class="navlabel">Рабочее пространство</div>${nav.map(([id,label,icon])=>`<button class="navbtn ${state.page===id?'active':''}" data-nav="${id}">${I(icon)} ${label}</button>`).join('')}<div class="sidefoot">${I('shield')} <span>Демонстрация · задачи не сохраняются</span></div></aside>`}
-function topbar(){let nav=navigation(),pageName=nav.find(n=>n[0]===state.page)?.[1]||'Обзор';return `<header class="topbar"><div class="mobiletop"><div class="mark"><span>✓</span></div><span>taskflow <span style="color:#0e9a82">/</span> ops</span></div><div class="crumb">Glovo Operations / <strong>${pageName}</strong></div><div class="topright">${state.role==='tl'?`<span class="person-select">${flagFor(directionByName[state.person])} ${esc(state.person)}</span>`:`<span class="managers-chip" title="Общие руководители Украины и Польши">3 руководителя</span>`}<button class="iconbtn" data-action="notifications" title="Уведомления">${I('bell')}<i class="dot"></i></button>${avatar(state.role==='admin'?'Anastasiya Polishchuk':state.person,'med')}</div></header>`}
+function isTelegramDesktop(){return ['macos','tdesktop','unigram','web','weba','webk'].includes(window.Telegram?.WebApp?.platform) && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent||'');}
+function askTelegramFullscreen(){
+ const tg=window.Telegram?.WebApp;
+ if(!tg || typeof tg.requestFullscreen!=='function'){toast('Этот Telegram не поддерживает полноэкранный режим');return;}
+ try {tg.requestFullscreen();} catch(_) {toast('Не получилось развернуть окно через Telegram');}
+}
+function topbar(){let nav=navigation(),pageName=nav.find(n=>n[0]===state.page)?.[1]||'Обзор';return `<header class="topbar"><div class="mobiletop"><div class="mark"><span>✓</span></div><span>taskflow <span style="color:#0e9a82">/</span> ops</span></div><div class="crumb">Glovo Operations / <strong>${pageName}</strong></div><div class="topright">${state.role==='tl'?`<span class="person-select">${flagFor(directionByName[state.person])} ${esc(state.person)}</span>`:`<span class="managers-chip" title="Общие руководители Украины и Польши">3 руководителя</span>`}${isTelegramDesktop()?'<button class="iconbtn fullscreen-toggle" type="button" data-action="fullscreen" title="На весь экран" aria-label="На весь экран">⛶</button>':''}<button class="iconbtn" data-action="notifications" title="Уведомления">${I('bell')}<i class="dot"></i></button>${avatar(state.role==='admin'?'Anastasiya Polishchuk':state.person,'med')}</div></header>`}
 function bottomnav(){let nav=state.role==='admin'?[['home','Обзор','home'],['tasks','Задачи','list'],['create','Создать','plus'],['team','Команда','users'],['reports','Отчёты','chart']]:[['home','Главная','home'],['tasks','Мои задачи','list'],['reports','Статистика','chart'],['profile','Профиль','users']];return `<div class="bottomnav" style="grid-template-columns:repeat(${nav.length},minmax(0,1fr))">${nav.map(([id,label,icon])=>`<button data-nav="${id}" class="${state.page===id?'active':''}">${I(icon)}<span>${label}</span></button>`).join('')}</div>`;}
 function scopeBar(){if(state.role!=='admin'||state.page==='create')return '';return `<div class="scopebar"><div class="scope-caption">Направление</div><div class="scope-tabs">${[['all','Все направления'],['ua','🇺🇦 Украина'],['pl','🇵🇱 Польша']].map(([id,text])=>`<button data-scope="${id}" class="${state.scope===id?'selected':''}">${text}${id!=='all'?` <span class="mini-count">${peopleFor(id).length} TL</span>`:''}</button>`).join('')}</div></div>`}
 function head(title,eyebrow,sub,action=''){return `<div class="main-head"><div><div class="eyebrow">${eyebrow}</div><h1 class="heading">${title}</h1><div class="sub">${sub}</div></div>${action}</div>`}
@@ -341,6 +352,7 @@ document.querySelector('#prototype').addEventListener('click',e=>{
  if(b.dataset.open){state.modal=+b.dataset.open;render();return}
  if(b.dataset.action){const a=b.dataset.action;
   if(a==='close-modal'||a==='close-overlay'){state.modal=null;render();return}
+  if(a==='fullscreen'){askTelegramFullscreen();return}
   if(a==='notifications'){state.modal='notifications';render();return}
   if(a==='select-all'){state.draft.selected=state.draft.selected.length===peopleFor(state.draft.direction).length?[]:[...peopleFor(state.draft.direction)];render();return}
   if(a==='save-task'){const d=state.draft;if(!d.title.trim())return toast('Укажи название задачи');if(!d.selected.length)return toast('Выбери хотя бы одного TL');if(d.selected.some(n=>directionByName[n]!==d.direction))return toast('Исполнители должны быть из одного направления');if(!d.due||Number.isNaN(new Date(d.due).getTime()))return toast('Выбери корректный дедлайн');let id=Math.max(...tasks.map(t=>t.id))+1;tasks.unshift({id,title:d.title.trim(),description:d.description.trim(),due:new Date(d.due).toISOString(),priority:d.priority,repeat:d.repeat,owner:'Anastasiya',direction:d.direction,created:new Date().toISOString(),assignments:d.selected.map(name=>({name,status:'open',completedAt:null}))});state.draft={title:'',description:'',due:toInputValue(dateOffset(2,18)),priority:'normal',repeat:'none',direction:d.direction,selected:peopleFor(d.direction).slice(0,1)};nav('tasks');toast(`Задача #${id} добавлена в демо`);return}
@@ -375,6 +387,11 @@ async function bootSession() {
  }
  try {
   tg.ready(); tg.expand();
+  // Desktop Mini Apps are hosted in a Telegram-sized window.
+  // Fullscreen is controlled by the Telegram client, not by CSS.
+  if(isTelegramDesktop() && typeof tg.requestFullscreen==='function' && !tg.isFullscreen){
+    try {tg.requestFullscreen();} catch(_){/* User can retry with the toolbar button. */}
+  }
   const response=await fetch('/api/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({initData:tg.initData}),cache:'no-store'});
   const user=await response.json();
   if(!response.ok)throw new Error(user.error||'Не удалось проверить аккаунт Telegram');
