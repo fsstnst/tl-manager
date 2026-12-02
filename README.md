@@ -44,6 +44,8 @@ Monthly manager reporting uses a separate PostgreSQL-backed per-TL scorecard. Se
 
 The cohort is each TL assignment whose **effective (possibly manager-approved) deadline falls in the selected month in Europe/Kyiv**. One task assigned to 3 TLs contributes one assignment to each. The default completion numerator is assignments completed **by the end of that month**, denominator is all assignments due in that month. On-time numerator counts only those completed by their own due time. A month in progress is **provisional**; an employee with zero assignments shows **—**, not an invented percentage. Moving or deleting tasks can affect historical reports; edits/deletions have audit snapshots, but **final monthly payroll snapshot / cutoff locking has NOT been implemented**.
 
+**Approved bonus KPI:** monthly percentage of assignments completed **at or before the TL's approved deadline**. The on-time percentage is the primary figure in the report and the bonus CSV; overall closure percentage remains informational. A late completion does NOT count toward the bonus KPI. Zero assignments show “—”, not zero or full credit.
+
 No automatic bonus payout or bonus coefficient is applied. Payroll policy, minimum task counts, exceptions, quality thresholds and approval of final monthly scores should be specified before the numbers determine money. Direct Google Sheets synchronization is **not yet implemented**; CSV export is available. Schedule integration is not part of the app.
 
 Recurring tasks are **not implemented**. Editing a task cannot change its country; create a new task instead.
