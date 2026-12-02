@@ -1,63 +1,56 @@
-# TL Task Manager — Railway demo V7
+# Glovo TL Task Manager
 
-Готовый для Railway **демонстрационный интерфейс** на основе согласованной версии V7. В нём сохранены два направления (Украина/Польша), имена TL латиницей, оригинальные мемы Шрека, административный и TL-интерфейсы. Раздел CSAT отсутствует.
+Telegram Mini App for 3 administrators and 9 team leads in the Ukraine/Poland workstreams.
 
-**Важно:** Это пока не рабочий таск-менеджер. Здесь нет серверной авторизации Telegram, базы данных, реальных уведомлений или сохранения задач. Не вводите в публичную демоверсию конфиденциальные сведения. В исходном HTML уже есть имена и Telegram-ники TL, которые будут видны всем, у кого есть веб-ссылка.
+## Current implementation
 
-## Самый простой путь: напрямую в Railway, без GitHub (Mac)
+- Signed Telegram Mini App `initData` verification on **every** authenticated API call.
+- Manager access from `ADMIN_TELEGRAM_IDS`; nine TLs bound to fixed numeric Telegram IDs upon first verified login. Admins see both directions; TLs only their own assignments.
+- PostgreSQL tasks, per-TL completion/problems, timestamps, event history and CSV report. New database starts **empty**, with no demo tasks.
+- Telegram bot `/start` webhook registration; new-task messages, manager notifications on completion/issues, overdue alerts and reminders at ~24h, ~2h, deadline and each ~4 hours. Worker checks approximately every 45 seconds.
+- Existing responsive design and Shrek status images. CSAT and demo selectors removed.
 
-1. Распакуйте ZIP-архив в папку `Загрузки` / `Downloads`. Внутри появится `TL_Manager_Railway_V7`.
-2. Установите [Railway CLI](https://docs.railway.com/cli). На Mac с Homebrew: `brew install railway`. Если Homebrew нет, используйте официальный установщик из документации.
-3. Откройте Terminal и выполните:
+## Important setup in Railway (browser only)
 
-```bash
-cd ~/Downloads/TL_Manager_Railway_V7
-railway up --new --name glovo-tl-manager
-```
+**The backend will not work until PostgreSQL is connected.**
 
-Команда запросит вход в Railway через браузер, создаст проект и загрузит приложение. Если имя занято, можно указать другое.
+1. Open your existing Railway project `skillful-wholeness` and click `+ New` (or `Add`) on the canvas → **Database → PostgreSQL**.
+2. Wait for the database service to be deployed. It usually appears as `Postgres`.
+3. Open the **tl-manager** service → **Variables** → **New Variable**.
+   - Name: `DATABASE_URL`
+   - Value: `${{Postgres.DATABASE_URL}}` (Railway reference syntax; adjust `Postgres` if the database service has a different name). Choose the database variable in the UI if offered.
+4. Make sure existing `BOT_TOKEN` is the token of `@TLTaskManager_bot`.
+5. Add/update `ADMIN_TELEGRAM_IDS` with **real numeric Telegram IDs** of the 3 managers separated by commas. It's fine to start with only one manager ID.
+6. The app's domain is `https://tl-manager-production-35f1c89c.up.railway.app`. The code uses Railway's `RAILWAY_PUBLIC_DOMAIN` or this configured fallback. You may explicitly add `APP_BASE_URL` with the full HTTPS URL if needed.
+7. Apply changes and **deploy the latest GitHub main commit** (don't redeploy an older version). Confirm that Railway logs show:
+   - `Database schema ready, 9 TLs seeded`
+   - `Telegram webhook configured`
+8. Every TL and manager should send **/start** in `@TLTaskManager_bot` **after the webhook is active**, then open the Mini App. The bot cannot send messages to an account that hasn't started its chat.
+9. Create **one non-sensitive test task**, assign it to a TL, verify it appears in both managers' and that TL's view, check completion and a Telegram notification, and inspect CSV export.
 
-4. Когда Railway сообщит об успешной публикации, в той же папке выполните:
+### Variables
 
-```bash
-railway domain
-```
+| Variable | Where | Required | Contents |
+| --- | --- | --- | --- |
+| `BOT_TOKEN` | tl-manager Variables | Yes | Secret from @BotFather. Never commit it. |
+| `DATABASE_URL` | tl-manager Variables | Yes | Reference to Postgres `DATABASE_URL`. |
+| `ADMIN_TELEGRAM_IDS` | tl-manager Variables | Yes for manager access | Comma-separated numeric IDs. |
+| `APP_BASE_URL` | tl-manager Variables | Optional | Existing public https URL, for webhook setup. |
+| `TELEGRAM_WEBHOOK_SECRET` | tl-manager Variables | Optional | Automatically derived from BOT_TOKEN if omitted. |
 
-Это создаст публичную HTTPS-ссылку `*.up.railway.app`. Откройте её в обычном браузере и убедитесь, что Mini App отображается.
+### Reports and future integrations
 
-5. Чтобы открыть Mini App из Telegram, в **@BotFather** выполните `/setmenubutton`, выберите бота и установите текст `Открыть TL Manager` и полученную HTTPS-ссылку в порядке, который попросит BotFather.
+Current reporting is **live dashboard plus CSV export**. Direct Google Sheets synchronization is **not yet implemented**. Schedule integration should only be enabled after a service account, access rules and destination spreadsheet are agreed.
 
-### Альтернатива: без Terminal, через GitHub
+Recurring tasks and editing/deleting existing tasks have **not** been implemented; do not mistake the UI for those capabilities.
 
-Если удобнее делать всё кнопками: создайте **приватный** GitHub-репозиторий `glovo-tl-manager`, загрузите **содержимое распакованной папки** с сохранением `public/index.html` и `Dockerfile`, затем Railway → **New Project → Deploy from GitHub repo**. Когда деплой завершён, сервис → **Settings → Networking / Public Networking → Generate Domain**.
+For production, turn on Postgres automated backups, review Railway billing and restrict repository visibility if appropriate. Bot-token secrets remain in Railway Variables, never in source.
 
-**GitHub Private не закрывает публичную Railway-ссылку.** Тестовый сайт доступен всем, кто знает веб-адрес.
+### Architecture
 
-## Что будет и чего пока нет
+- `app.py` – HTTP router, authenticated API, CSV download, Telegram webhook endpoint
+- `backend.py` – database schema, Telegram ID binding, task actions, notification queue/worker
+- `public/index.html` – Mini App interface, original Shrek images
+- `requirements.txt` and `Dockerfile` – Railway build
 
-| Работает в демо | Требует дальнейшей разработки |
-| --- | --- |
-| Дизайн и переключение ролей | Проверка Telegram initData на сервере |
-| Украина / Польша, TL латиницей | Разграничение реальных прав доступа |
-| Кликабельные демозадачи | Общая база данных PostgreSQL |
-| Мемные состояния Шрека | Настоящие уведомления от бота |
-| Пример админ-панели | Напоминания, логи, Google Sheets |
-
-**GitHub Private не закрывает публичную Railway-ссылку.** Тестовый сайт будет открываться любому, кто знает URL. Не распространяйте ссылку среди сотрудников до внедрения реальной авторизации.
-
-## Локальная проверка (необязательно)
-
-```bash
-python app.py
-# http://localhost:8080/
-# http://localhost:8080/healthz
-```
-
-## Состав файлов
-
-- `public/index.html` — встроенные стили, скрипты и мемные картинки V7.
-- `app.py` — минимальный HTTP-сервер с поддержкой динамического `$PORT` Railway.
-- `Dockerfile` — конфигурация контейнера Railway.
-- `public/robots.txt` — указание поисковикам не индексировать демо (не является защитой доступа).
-
-Не присылайте никому токен Telegram BotFather, в том числе в этот чат. Его позднее можно будет добавить в Railway Variables как секрет для серверной части.
+**Do not load confidential team information until authentication, database write/read and notification flows have been verified end-to-end in your own Telegram accounts.**
