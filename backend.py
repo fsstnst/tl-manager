@@ -392,6 +392,88 @@ def parse_extension_due(proposed, current_due):
     return value
 
 
+def monthly_bonus_report(raw, month, direction="all"):
+    """Manager-only monthly scorecard.
+
+    Cohort: assignments whose effective deadline belongs to the month (Kyiv).
+    Completion: finished by the *end of that month*, measured using completed_at,
+    rather than the current mutable status alone.
+    On-time: completed_at <= assignee's effective deadline.
+    Deliberately not a bonus payout: thresholds and coefficients are HR decisions.
+    """
+    identity=require_identity(raw,"admin")
+    if direction not in ("all","ua","pl"):
+        raise AppError("Неизвестное направление.")
+    if not isinstance(month,str) or not (
+            len(month)==7 and month[4]=="-" and month[:4].isdigit()
+            and month[5:].isdigit()):
+        raise AppError("Месяц должен быть в формате YYYY-MM.")
+    year,number=map(int,month.split("-"))
+    if not 2026<=year<=2035 or not 1<=number<=12:
+        raise AppError("Месяц отчёта вне допустимого периода.")
+    tz=ZoneInfo("Europe/Kyiv")
+    period_start=datetime(year,number,1,tzinfo=tz)
+    period_end=(datetime(year+1,1,1,tzinfo=tz)
+        if number==12 else datetime(year,number+1,1,tzinfo=tz))
+    now=datetime.now(timezone.utc)
+    cutoff=min(now,period_end.astimezone(timezone.utc))
+    provisional=now<period_end.astimezone(timezone.utc)
+    report_rows={slug:{
+        "slug":slug,"name":name,"direction":country,
+        "assigned":0,"completed":0,"on_time":0,"completed_late":0,
+        "pending":0,"overdue":0,"completed_after_month":0
+    } for slug,(name,country) in TEAM.items() if direction in ("all",country)}
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT a.slug,a.status,a.completed_at,
+                      COALESCE(a.due_override,t.due) AS effective_due
+                      FROM assignments a
+                      JOIN tasks t ON t.id=a.task_id
+                      WHERE t.deleted_at IS NULL""")
+            for assignment in cur.fetchall():
+                data=report_rows.get(assignment["slug"])
+                if data is None:
+                    continue
+                deadline=assignment["effective_due"]
+                if not period_start<=deadline.astimezone(tz)<period_end:
+                    continue
+                data["assigned"]+=1
+                completed=assignment["completed_at"]
+                if completed and completed<=cutoff:
+                    data["completed"]+=1
+                    if completed<=deadline:
+                        data["on_time"]+=1
+                    else:
+                        data["completed_late"]+=1
+                else:
+                    data["pending"]+=1
+                    if completed and completed>period_end.astimezone(timezone.utc):
+                        data["completed_after_month"]+=1
+                    if deadline<=cutoff:
+                        data["overdue"]+=1
+    people=[]
+    totals={name:0 for name in ("assigned","completed","on_time","completed_late",
+                                "pending","overdue","completed_after_month")}
+    for person in report_rows.values():
+        count=person["assigned"]
+        person["completion_pct"]=round(person["completed"]*100/count,1) if count else None
+        person["on_time_pct"]=round(person["on_time"]*100/count,1) if count else None
+        for field in totals:
+            totals[field]+=person[field]
+        people.append(person)
+    count=totals["assigned"]
+    totals["completion_pct"]=round(totals["completed"]*100/count,1) if count else None
+    totals["on_time_pct"]=round(totals["on_time"]*100/count,1) if count else None
+    return {
+      "month":month,"direction":direction,
+      "period_start":period_start.isoformat(),"period_end":period_end.isoformat(),
+      "as_of":now.isoformat(),"provisional":provisional,
+      "basis":"effective_deadline_month_kyiv",
+      "completion_rule":"completed_by_month_end",
+      "people":people,"totals":totals
+    }
+
+
 def admin_task_snapshot(cur, task):
     cur.execute("""SELECT a.slug,s.name,a.status,a.note,a.completed_at,
                   a.due_override,a.reminder_epoch,s.telegram_id
