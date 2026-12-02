@@ -37,8 +37,9 @@ def validated_telegram_user(init_data, token, max_age=86400):
         raise RuntimeError("BOT_TOKEN is not configured")
     pairs = dict(parse_qsl(init_data, keep_blank_values=True))
     supplied_hash = pairs.pop("hash", "")
-    # Telegram's Ed25519 "signature" field is not part of the bot-token hash.
-    pairs.pop("signature", None)
+    # HMAC(bot token) validation must include every field except "hash".
+    # Telegram's separate Ed25519 third-party validation excludes "signature",
+    # but that is a DIFFERENT validation algorithm.
     if not supplied_hash or len(supplied_hash) != 64:
         raise ValueError("Missing Telegram signature")
     try:
