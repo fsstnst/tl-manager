@@ -67,6 +67,14 @@ class Handler(SimpleHTTPRequestHandler):
         if path=="/api/tasks":
             return self.handle_api(lambda:backend.create_task(
                 self.auth_header(),self.read_json()))
+        edit_match=re.fullmatch(r"/api/tasks/([1-9]\\d*)/(edit|delete)",path)
+        if edit_match:
+            task_id=int(edit_match.group(1))
+            if edit_match.group(2)=="edit":
+                return self.handle_api(lambda:backend.edit_task(
+                    self.auth_header(),task_id,self.read_json()))
+            return self.handle_api(lambda:backend.delete_task(
+                self.auth_header(),task_id))
         extension_match=re.fullmatch(r"/api/extensions/([1-9]\d*)/(approve|reject)",path)
         if extension_match:
             return self.handle_api(lambda:backend.decide_extension(
