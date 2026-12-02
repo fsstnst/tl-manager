@@ -399,7 +399,8 @@ def monthly_bonus_report(raw, month, direction="all"):
     Completion: finished by the *end of that month*, measured using completed_at,
     rather than the current mutable status alone.
     On-time: completed_at <= assignee's effective deadline.
-    Deliberately not a bonus payout: thresholds and coefficients are HR decisions.
+    Primary bonus KPI: assignments completed on or before the approved deadline.
+    No payout calculations: thresholds and coefficients are HR decisions.
     """
     identity=require_identity(raw,"admin")
     if direction not in ("all","ua","pl"):
@@ -458,18 +459,22 @@ def monthly_bonus_report(raw, month, direction="all"):
         count=person["assigned"]
         person["completion_pct"]=round(person["completed"]*100/count,1) if count else None
         person["on_time_pct"]=round(person["on_time"]*100/count,1) if count else None
+        person["bonus_pct"]=person["on_time_pct"]
         for field in totals:
             totals[field]+=person[field]
         people.append(person)
     count=totals["assigned"]
     totals["completion_pct"]=round(totals["completed"]*100/count,1) if count else None
     totals["on_time_pct"]=round(totals["on_time"]*100/count,1) if count else None
+    totals["bonus_pct"]=totals["on_time_pct"]
     return {
       "month":month,"direction":direction,
       "period_start":period_start.isoformat(),"period_end":period_end.isoformat(),
       "as_of":now.isoformat(),"provisional":provisional,
       "basis":"effective_deadline_month_kyiv",
       "completion_rule":"completed_by_month_end",
+      "bonus_kpi":"on_time_pct",
+      "bonus_rule":"completed_by_approved_deadline_divided_by_assigned",
       "people":people,"totals":totals
     }
 
