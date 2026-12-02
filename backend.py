@@ -480,6 +480,8 @@ def decide_extension(raw,request_id,decision):
                 raise AppError("TL уже завершил задачу. Перенос больше не требуется.",409)
             if decision=="approve" and request["proposed_due"]<=request["effective_due"]:
                 raise AppError("Предложенный срок уже не позже текущего дедлайна.",409)
+            if decision=="approve" and request["proposed_due"]<=datetime.now(timezone.utc):
+                raise AppError("Предложенный срок уже прошёл. TL должен запросить новую дату.",409)
             status="approved" if decision=="approve" else "rejected"
             cur.execute("""UPDATE extension_requests
                 SET status=%s,decided_by=%s,decided_by_name=%s,decided_at=NOW()
