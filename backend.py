@@ -101,6 +101,21 @@ def init_schema():
                 UNIQUE(task_id,recipient_id,kind)
             );
             """)
+            # Soft delete preserves tasks and historical TL status, while hiding them in live views.
+            cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ")
+            cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS deleted_by BIGINT")
+            cur.execute("""
+              CREATE TABLE IF NOT EXISTS task_audit (
+                id BIGSERIAL PRIMARY KEY,
+                task_id BIGINT NOT NULL REFERENCES tasks(id),
+                admin_id BIGINT NOT NULL,
+                admin_name TEXT NOT NULL,
+                action TEXT NOT NULL CHECK(action IN ('edit','delete')),
+                before_data JSONB NOT NULL,
+                after_data JSONB,
+                recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+              )
+            """)
             # Backward-compatible migrations: existing tasks and TL assignments are retained.
             cur.execute("ALTER TABLE assignments ADD COLUMN IF NOT EXISTS due_override TIMESTAMPTZ")
             cur.execute("ALTER TABLE assignments ADD COLUMN IF NOT EXISTS reminder_epoch INT NOT NULL DEFAULT 0")
@@ -264,11 +279,12 @@ def bootstrap(raw):
                 FROM extension_requests e
                 WHERE e.task_id=t.id AND e.slug=a.slug AND e.status='pending'
                 ORDER BY e.id DESC LIMIT 1
-              ) x ON TRUE"""
+              ) x ON TRUE
+              WHERE t.deleted_at IS NULL"""
             args=[]
             if ident["role"]=="tl":
                 # TL receives ONLY their own assignment (even in a shared task).
-                query+=" WHERE s.telegram_id=%s"
+                query+=" AND s.telegram_id=%s"
                 args.append(ident["telegram_id"])
             query+=" ORDER BY t.created_at DESC,t.id DESC,a.slug"
             cur.execute(query,args)
@@ -296,7 +312,7 @@ def bootstrap(raw):
                     JOIN tasks t ON t.id=e.task_id
                     JOIN assignments a ON a.task_id=e.task_id AND a.slug=e.slug
                     JOIN staff s ON s.slug=e.slug
-                    WHERE e.status='pending'
+                    WHERE e.status='pending' AND t.deleted_at IS NULL
                     ORDER BY e.requested_at ASC,e.id ASC""")
                 requests=[{"id":r["id"],"taskId":r["task_id"],"taskTitle":r["title"],
                            "staffName":r["staff_name"],"reason":r["reason"],
@@ -390,7 +406,8 @@ def change_assignment(raw,taskid,action,note="",proposed_due=None):
                     COALESCE(a.due_override,t.due) AS effective_due
                     FROM tasks t JOIN assignments a ON a.task_id=t.id
                     JOIN staff s ON s.slug=a.slug
-                    WHERE t.id=%s AND s.telegram_id=%s FOR UPDATE OF a""",
+                    WHERE t.id=%s AND s.telegram_id=%s
+                      AND t.deleted_at IS NULL FOR UPDATE OF a""",
                     (taskid,ident["telegram_id"]))
             row=cur.fetchone()
             if not row:
@@ -469,7 +486,7 @@ def decide_extension(raw,request_id,decision):
                 JOIN tasks t ON t.id=e.task_id
                 JOIN assignments a ON a.task_id=e.task_id AND a.slug=e.slug
                 JOIN staff s ON s.slug=e.slug
-                WHERE e.id=%s
+                WHERE e.id=%s AND t.deleted_at IS NULL
                 FOR UPDATE OF e,a""",(request_id,))
             request=cur.fetchone()
             if not request:
@@ -551,7 +568,8 @@ def bot_update(update):
                 cur.execute("""SELECT t.id,t.title FROM tasks t
                     JOIN assignments a ON a.task_id=t.id
                     JOIN staff s ON s.slug=a.slug
-                    WHERE s.telegram_id=%s AND a.status!='done'""",(chat,))
+                    WHERE s.telegram_id=%s AND a.status!='done'
+                      AND t.deleted_at IS NULL""",(chat,))
                 for task in cur.fetchall():
                     queue_message(cur,task["id"],chat,"assigned",
                                   f"📋 Задача #{task['id']}: {task['title']}\\nОткрой TL Manager.")
@@ -573,7 +591,8 @@ def send_due_notifications():
             cur.execute("""SELECT t.id,t.title,COALESCE(a.due_override,t.due) AS due,
                         a.reminder_epoch,s.telegram_id,a.status FROM tasks t
                         JOIN assignments a ON a.task_id=t.id JOIN staff s ON s.slug=a.slug
-                        WHERE a.status!='done' AND s.telegram_id IS NOT NULL AND s.chat_ready=TRUE""")
+                        WHERE t.deleted_at IS NULL AND a.status!='done'
+                          AND s.telegram_id IS NOT NULL AND s.chat_ready=TRUE""")
             for r in cur.fetchall():
                 left=(r["due"]-now).total_seconds()
                 if left>86400:continue
