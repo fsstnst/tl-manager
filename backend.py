@@ -313,7 +313,7 @@ def bootstrap(raw):
                 cur.execute("""SELECT e.id,e.task_id,t.title,s.name AS staff_name,
                     e.reason,e.proposed_due,e.requested_at,
                     COALESCE(a.due_override,t.due) AS current_due,
-                    t.direction
+                    t.direction,s.direction AS staff_direction
                     FROM extension_requests e
                     JOIN tasks t ON t.id=e.task_id
                     JOIN assignments a ON a.task_id=e.task_id AND a.slug=e.slug
@@ -325,7 +325,8 @@ def bootstrap(raw):
                            "proposedDue":r["proposed_due"].isoformat(),
                            "currentDue":r["current_due"].isoformat(),
                            "requestedAt":r["requested_at"].isoformat(),
-                           "direction":r["direction"]} for r in cur.fetchall()]
+                           "direction":r["direction"],
+                           "staffDirection":r["staff_direction"]} for r in cur.fetchall()]
             if ident["role"]=="tl":
                 cur.execute("SELECT chat_ready FROM staff WHERE telegram_id=%s",
                             (ident["telegram_id"],))
