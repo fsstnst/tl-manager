@@ -6,7 +6,7 @@ Telegram Mini App for 3 administrators and 9 team leads in the Ukraine/Poland wo
 
 - Signed Telegram Mini App `initData` verification on **every** authenticated API call.
 - Manager access from `ADMIN_TELEGRAM_IDS`; nine TLs bound to fixed numeric Telegram IDs upon first verified login. Admins see both directions; TLs only their own assignments.
-- PostgreSQL tasks, per-TL completion/problems, timestamps and event history. Managers can edit task details and assignees or soft-delete an incorrectly created task. Changes and deletion are audit-logged. Deleted tasks are omitted from active views, deadline reminders and bonus reports.
+- PostgreSQL tasks, per-TL completion/problems, timestamps and event history. Managers can choose Ukraine (6 TL), Poland (3 TL), or one shared Ukraine + Poland task for any selection of all 9 TL; each TL's completion and approved deadline remain independent. Managers can edit task details and assignees or soft-delete an incorrectly created task. Changes and deletion are audit-logged. Deleted tasks are omitted from active views, deadline reminders and bonus reports.
 - Telegram bot `/start` webhook registration; new-task messages, manager notifications on completion/issues, overdue alerts and reminders at ~24h, ~2h, deadline and each ~4 hours. Worker checks approximately every 45 seconds.
 - Existing responsive design and Shrek status images. CSAT and demo selectors removed.
 
@@ -48,7 +48,7 @@ The cohort is each TL assignment whose **effective (possibly manager-approved) d
 
 No automatic bonus payout or bonus coefficient is applied. Payroll policy, minimum task counts, exceptions, quality thresholds and approval of final monthly scores should be specified before the numbers determine money. Direct Google Sheets synchronization is **not yet implemented**; CSV export is available. Schedule integration is not part of the app.
 
-Recurring tasks are **not implemented**. Editing a task cannot change its country; create a new task instead.
+Recurring tasks are **not implemented**. Editing a task cannot change its scope (UA / PL / Ukraine + Poland); create a new task to change the scope. Shared tasks are included in each relevant country's manager views and in each assigned TL's monthly bonus calculations.
 
 For production, turn on Postgres automated backups, review Railway billing and restrict repository visibility if appropriate. Bot-token secrets remain in Railway Variables, never in source.
 
