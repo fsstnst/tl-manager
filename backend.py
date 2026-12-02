@@ -114,7 +114,7 @@ def init_schema():
                 original_due TIMESTAMPTZ NOT NULL,
                 proposed_due TIMESTAMPTZ NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending'
-                    CHECK(status IN ('pending','approved','rejected')),
+                    CHECK(status IN ('pending','approved','rejected','cancelled')),
                 requested_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 decided_by BIGINT,
                 decided_by_name TEXT,
@@ -481,6 +481,7 @@ def decide_extension(raw,request_id,decision):
                 # Individual deadline: never change co-assignees' due dates.
                 cur.execute("""UPDATE assignments
                     SET due_override=%s,reminder_epoch=reminder_epoch+1,
+                        status=CASE WHEN status='blocked' THEN 'open' ELSE status END,
                         updated_at=NOW()
                     WHERE task_id=%s AND slug=%s""",
                     (request["proposed_due"],request["task_id"],request["slug"]))
