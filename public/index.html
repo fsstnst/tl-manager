@@ -476,9 +476,22 @@ document.querySelector('#prototype').addEventListener('click',async e=>{
    } else if(a==='submit-problem'){
      const note=document.querySelector('#problem-note')?.value?.trim();
      if(!note)throw new Error('Добавь описание проблемы');
-     await apiRequest('/api/tasks/'+Number(state.problemTask)+'/problem',{note});
+     const wantsExtension=document.querySelector('#extension-request-checkbox')?.checked===true;
+     const proposedLocal=document.querySelector('#extension-proposed')?.value||'';
+     if(wantsExtension && (!proposedLocal || Number.isNaN(new Date(proposedLocal).getTime())))
+       throw new Error('Выбери корректную новую дату и время');
+     const payload={note};
+     if(wantsExtension)payload.proposedDue=new Date(proposedLocal).toISOString();
+     await apiRequest('/api/tasks/'+Number(state.problemTask)+'/problem',payload);
      state.modal=null;await reloadTasks();
-     toast('✅ Проблема сохранена, руководители получат уведомление');
+     toast(wantsExtension?'📅 Запрос на перенос отправлен руководителям':'✅ Проблема сохранена, руководители получат уведомление');
+   } else if(a==='extension-approve'||a==='extension-reject'){
+     if(state.role!=='admin')throw new Error('Только руководители могут согласовывать переносы');
+     const requestId=Number(b.dataset.request);
+     const action=a==='extension-approve'?'approve':'reject';
+     await apiRequest('/api/extensions/'+requestId+'/'+action,{});
+     await reloadTasks();
+     toast(action==='approve'?'✅ Перенос дедлайна одобрен':'❌ Перенос отклонён');
    } else if(a==='export-csv'){
      await downloadReport();
      toast('Отчёт CSV сформирован');
@@ -490,6 +503,11 @@ document.querySelector('#prototype').addEventListener('click',async e=>{
 
 document.querySelector('#prototype').addEventListener('change',e=>{
  const t=e.target;
+ if(t.id==='extension-request-checkbox'){
+    const extra=document.querySelector('#extension-extra');
+    if(extra)extra.style.display=t.checked?'block':'none';
+    return;
+ }
  if(t.dataset.person){let p=t.dataset.person;state.draft.selected=t.checked?[...new Set([...state.draft.selected,p])]:state.draft.selected.filter(n=>n!==p);render();return}
  if(t.dataset.field){state.draft[t.dataset.field]=t.value;return}
 });
