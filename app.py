@@ -32,6 +32,7 @@ def validated_telegram_user(init_data, token, max_age=86400):
     """Verify the Telegram WebApp initData server-side; never trust initDataUnsafe."""
     if not isinstance(init_data, str) or not init_data or len(init_data) > 16384:
         raise ValueError("Missing Telegram initData")
+    token = (token or "").strip()
     if not token:
         raise RuntimeError("BOT_TOKEN is not configured")
     pairs = dict(parse_qsl(init_data, keep_blank_values=True))
@@ -109,8 +110,18 @@ class StaticApp(SimpleHTTPRequestHandler):
             return self.respond_json(200, identify_user(user))
         except RuntimeError:
             return self.respond_json(503, {"error": "Сервис авторизации ещё не настроен: нужен BOT_TOKEN в Railway Variables."})
-        except (ValueError, KeyError, TypeError, json.JSONDecodeError):
-            return self.respond_json(401, {"error": "Не удалось подтвердить аккаунт Telegram. Закрой и снова открой Mini App."})
+        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+            reason = str(error)
+            # Report safe failure categories only; never log the token or initData.
+            if reason == "Invalid Telegram signature":
+                hint = "Подпись Telegram не совпала. Проверь в Railway Variables, что BOT_TOKEN принадлежит именно @TLTaskManager_bot, затем открой Mini App заново."
+            elif reason == "Expired Telegram authorization":
+                hint = "Срок Telegram-авторизации истёк. Полностью закрой Mini App и открой его заново из чата с ботом."
+            elif reason in ("Missing Telegram initData", "Missing Telegram signature"):
+                hint = "Telegram не передал данные для входа. Запусти Mini App из кнопки в чате @TLTaskManager_bot."
+            else:
+                hint = "Telegram не удалось подтвердить. Закрой и снова открой Mini App; если ошибка повторится, проверь BOT_TOKEN."
+            return self.respond_json(401, {"error": hint})
 
     def do_GET(self):
         if self.path.split("?", 1)[0] == "/healthz":
