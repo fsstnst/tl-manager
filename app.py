@@ -67,12 +67,21 @@ class Handler(SimpleHTTPRequestHandler):
         if path=="/api/tasks":
             return self.handle_api(lambda:backend.create_task(
                 self.auth_header(),self.read_json()))
+        extension_match=re.fullmatch(r"/api/extensions/([1-9]\d*)/(approve|reject)",path)
+        if extension_match:
+            return self.handle_api(lambda:backend.decide_extension(
+                self.auth_header(),int(extension_match.group(1)),
+                extension_match.group(2)))
         match=re.fullmatch(r"/api/tasks/([1-9]\d*)/(complete|problem)",path)
         if match:
             task_id=int(match.group(1))
             action=match.group(2)
-            return self.handle_api(lambda:backend.change_assignment(
-                self.auth_header(),task_id,action,self.read_json().get("note","")))
+            def update_assignment():
+                body=self.read_json()
+                return backend.change_assignment(
+                    self.auth_header(),task_id,action,
+                    note=body.get("note",""),proposed_due=body.get("proposedDue"))
+            return self.handle_api(update_assignment)
         return self.json_response(404,{"error":"Not found"})
 
     def do_GET(self):
