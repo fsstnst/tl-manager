@@ -121,6 +121,13 @@ def init_schema():
                 decided_at TIMESTAMPTZ
               )
             """)
+            # A previous deployment may have created the table before 'cancelled'
+            # was added to the allowed statuses. Keep existing requests and migrate safely.
+            cur.execute("""ALTER TABLE extension_requests
+                DROP CONSTRAINT IF EXISTS extension_requests_status_check""")
+            cur.execute("""ALTER TABLE extension_requests
+                ADD CONSTRAINT extension_requests_status_check
+                CHECK(status IN ('pending','approved','rejected','cancelled'))""")
             cur.execute("""
               CREATE UNIQUE INDEX IF NOT EXISTS one_pending_extension_per_assignee
               ON extension_requests(task_id, slug) WHERE status='pending'
