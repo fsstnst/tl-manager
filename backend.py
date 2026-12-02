@@ -227,10 +227,18 @@ def task_payload(rows):
                 "assignments":[]
             }
         if row["slug"]:
+            assignment_due=row["due_override"] or row["due"]
             tasks[tid]["assignments"].append({
                 "name":row["staff_name"],"status":row["status"],
                 "note":row["note"],"completedAt":row["completed_at"].isoformat()
-                    if row["completed_at"] else None
+                    if row["completed_at"] else None,
+                "due":assignment_due.isoformat(),
+                "extension":({
+                    "id":row["request_id"],
+                    "proposedDue":row["proposed_due"].isoformat(),
+                    "reason":row["request_reason"],
+                    "status":"pending"
+                } if row["request_id"] is not None else None)
             })
     return list(tasks.values())
 
@@ -239,12 +247,20 @@ def bootstrap(raw):
     ident=require_identity(raw)
     with db() as conn:
         with conn.cursor() as cur:
-            query="""SELECT t.*,a.slug,a.status,a.note,a.completed_at,s.name AS staff_name
+            query="""SELECT t.*,a.slug,a.status,a.note,a.completed_at,a.due_override,
+                   s.name AS staff_name,x.id AS request_id,x.proposed_due,
+                   x.reason AS request_reason
               FROM tasks t JOIN assignments a ON a.task_id=t.id
-              JOIN staff s ON s.slug=a.slug"""
+              JOIN staff s ON s.slug=a.slug
+              LEFT JOIN LATERAL (
+                SELECT e.id,e.proposed_due,e.reason
+                FROM extension_requests e
+                WHERE e.task_id=t.id AND e.slug=a.slug AND e.status='pending'
+                ORDER BY e.id DESC LIMIT 1
+              ) x ON TRUE"""
             args=[]
             if ident["role"]=="tl":
-                # Only fetch the current TL's assignment, never another employee's.
+                # TL receives ONLY their own assignment (even in a shared task).
                 query+=" WHERE s.telegram_id=%s"
                 args.append(ident["telegram_id"])
             query+=" ORDER BY t.created_at DESC,t.id DESC,a.slug"
@@ -258,16 +274,37 @@ def bootstrap(raw):
                     FROM events e JOIN assignments a ON e.task_id=a.task_id
                     JOIN staff s ON a.slug=s.slug
                     WHERE s.telegram_id=%s AND (e.actor=%s OR e.action='created')
-                    ORDER BY e.id DESC LIMIT 25""",(ident["telegram_id"],ident["telegram_id"]))
+                    ORDER BY e.id DESC LIMIT 25""",
+                    (ident["telegram_id"],ident["telegram_id"]))
             events=[{"action":r["action"],"message":r["message"],
                      "actor_name":r["actor_name"],"created":r["created_at"].isoformat()}
                     for r in cur.fetchall()]
-            cur.execute("SELECT telegram_id,chat_ready FROM staff WHERE telegram_id=%s",
-                        (ident["telegram_id"],)) if ident["role"]=="tl" else None
-            ready=bool((cur.fetchone() or {}).get("chat_ready")) if ident["role"]=="tl" else None
+            requests=[]
+            if ident["role"]=="admin":
+                cur.execute("""SELECT e.id,e.task_id,t.title,s.name AS staff_name,
+                    e.reason,e.proposed_due,e.requested_at,
+                    COALESCE(a.due_override,t.due) AS current_due,
+                    t.direction
+                    FROM extension_requests e
+                    JOIN tasks t ON t.id=e.task_id
+                    JOIN assignments a ON a.task_id=e.task_id AND a.slug=e.slug
+                    JOIN staff s ON s.slug=e.slug
+                    WHERE e.status='pending'
+                    ORDER BY e.requested_at ASC,e.id ASC""")
+                requests=[{"id":r["id"],"taskId":r["task_id"],"taskTitle":r["title"],
+                           "staffName":r["staff_name"],"reason":r["reason"],
+                           "proposedDue":r["proposed_due"].isoformat(),
+                           "currentDue":r["current_due"].isoformat(),
+                           "requestedAt":r["requested_at"].isoformat(),
+                           "direction":r["direction"]} for r in cur.fetchall()]
+            if ident["role"]=="tl":
+                cur.execute("SELECT chat_ready FROM staff WHERE telegram_id=%s",
+                            (ident["telegram_id"],))
+                ready=bool((cur.fetchone() or {}).get("chat_ready"))
+            else:
+                ready=None
     return {"tasks":task_payload(rows),"events":events,"identity":ident,
-            "bot_notifications_enabled":ready}
-
+            "pending_extensions":requests,"bot_notifications_enabled":ready}
 
 def create_task(raw, payload):
     ident=require_identity(raw,"admin")
