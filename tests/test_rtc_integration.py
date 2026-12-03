@@ -62,6 +62,7 @@ class RtcSyncTests(unittest.TestCase):
         insert=next(call for call in cur.execute.call_args_list
                     if "INSERT INTO tasks" in call.args[0])
         values=insert.args[1]
+        self.assertEqual(values[0], "Agent Example")
         due=values[3]
         self.assertLessEqual(before.timestamp()+86400,due.timestamp())
         self.assertGreaterEqual(after.timestamp()+86400,due.timestamp())
