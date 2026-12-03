@@ -60,3 +60,22 @@ For production, turn on Postgres automated backups, review Railway billing and r
 - `requirements.txt` and `Dockerfile` – Railway build
 
 **Do not load confidential team information until authentication, database write/read and notification flows have been verified end-to-end in your own Telegram accounts.**
+
+## RTC Google Sheets synchronization
+
+The RTC table has **A = Agent**, **B = Team Leader** (formula), **C = work text and Teams link**, **D = completed checkbox**. A private Apps Script checks new rows once a minute. When A/B/C are filled and D is unchecked, it creates exactly one task with a **24-hour deadline**, assigned to the matched TL. When that TL clicks **Done** in the Mini App, the script ticks D in that same row on the next pass. Links in C are retained; links behind rich-text labels are also extracted.
+
+**Setup (once):**
+
+1. In Railway → tl-manager → Variables, set `RTC_SPREADSHEET_ID` to the source spreadsheet ID and `RTC_SYNC_TOKEN` to a long randomly generated value (at least 32 characters). Keep this key secret and never place it in GitHub.
+2. Wait for the new Docker image to deploy. Existing tasks, database records and bonus report remain intact.
+3. Open the **specific spreadsheet** and select the RTC tasks tab, then Extensions → Apps Script.
+4. Copy the contents of [`integrations/rtc_google_sheet.gs`](integrations/rtc_google_sheet.gs) into the bound Apps Script project. Do not paste the token into source code.
+5. In Apps Script Project Settings → Script Properties set `RTC_SYNC_TOKEN` to the same Railway value and `RTC_MANAGER_URL` to `https://tl-manager-production-35f1c89c.up.railway.app`.
+6. Run `setupRtcSync` once and approve Google's required authorization. The script saves the tab ID, creates a hidden **E: RTC Row ID** column (only if free), and installs a 1-minute timer.
+7. Test with one non-sensitive row; confirm a Telegram task for the correct TL, then mark the task Done and verify that D becomes checked.
+
+**Operational rules:** The sheet stores a stable row UUID in hidden E and the task ID as a note; the backend also keeps a unique row-to-task link, so retries do not create duplicates. Always sort/move the **entire row including hidden E**; sorting only A:D can break the link. Existing filled unchecked rows are eligible for import when sync starts. The script processes up to 20 new rows and up to 20 retries per run. Once created, editing A/B/C does **not** silently reassign or rewrite the task; edit the task in the manager app or coordinate changes with RTC. Checkbox D is a one-way result of the TL's action, not a command to complete the Telegram task. A deleted task is not marked complete.
+
+The integration uses `X-RTC-Sync-Token` and server-side spreadsheet allowlisting; no public browser-accessible data or Telegram token is required in the sheet. Endpoints: `POST /api/integrations/rtc/tasks` and `GET /api/integrations/rtc/statuses?spreadsheetId=...`. The script requires authorization to read/edit the specific spreadsheet and make external requests.
+
