@@ -49,7 +49,7 @@ def create_from_row(payload):
     if not slug:
         raise AppError("Unknown Team Leader: check the name in column B.")
     leader_name,country=TEAM[slug]
-    title=("RTC · "+agent)[:120]
+    title=agent[:120]  # Task title is exactly the agent name from column A.
     description="Агент: "+agent+"\n\nЩо потрібно пропрацювати:\n"+details
     with db() as conn:
         with conn.cursor() as cur:
