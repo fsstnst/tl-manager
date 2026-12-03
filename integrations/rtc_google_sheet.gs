@@ -34,12 +34,17 @@ function setupRtcSync() {
   if (!managerUrl || !/^https:\/\//.test(managerUrl)) {
     throw new Error('Set HTTPS RTC_MANAGER_URL in Script Properties first.');
   }
-  const head = String(sheet.getRange(1, RTC.idColumn).getValue() || '');
-  if (head && head !== 'RTC Row ID') {
-    throw new Error('Column E is not empty. Stop: cannot overwrite existing data.');
-  }
   if (sheet.getMaxColumns() < RTC.idColumn) {
     sheet.insertColumnsAfter(sheet.getMaxColumns(), RTC.idColumn - sheet.getMaxColumns());
+  }
+  const head = String(sheet.getRange(1, RTC.idColumn).getValue() || '');
+  if (head && head !== 'RTC Row ID') {
+    throw new Error('Column E already belongs to other data. Cannot use it for sync IDs.');
+  }
+  if (!head && sheet.getLastRow() > 1 &&
+      sheet.getRange(2, RTC.idColumn, sheet.getLastRow() - 1, 1)
+        .getDisplayValues().some(item => item[0] !== '')) {
+    throw new Error('Column E contains data. Cannot hide/overwrite it.');
   }
   sheet.getRange(1, RTC.idColumn).setValue('RTC Row ID');
   sheet.hideColumns(RTC.idColumn);
@@ -82,6 +87,7 @@ function rtcSyncLocked_() {
   const rows = sheet.getRange(2, 1, count, RTC.idColumn).getDisplayValues();
   const doneValues = sheet.getRange(2, RTC.doneColumn, count, 1).getValues();
   const richDetails = sheet.getRange(2, RTC.detailsColumn, count, 1).getRichTextValues();
+  const taskNotes = sheet.getRange(2, RTC.idColumn, count, 1).getNotes();
 
   let createdCount = 0;
   for (let i = 0; i < rows.length && createdCount < RTC.maxNewTasksPerRun; i++) {
@@ -99,9 +105,10 @@ function rtcSyncLocked_() {
     SpreadsheetApp.flush(); // Persist id before attempting network request.
     try {
       const description = detailsWithLinks_(details, richDetails[i][0]);
-      sendRtc_(base + '/api/integrations/rtc/tasks', token, 'post', {
+      const task = sendRtc_(base + '/api/integrations/rtc/tasks', token, 'post', {
         spreadsheetId, rowId, agent, teamLeader: leader, details: description
       });
+      sheet.getRange(rowNumber, RTC.idColumn).setNote('Task #' + task.taskId);
       createdCount++;
     } catch (err) {
       // Preserve Row ID so retries are idempotent; retry it in the next pass.
@@ -118,13 +125,15 @@ function rtcSyncLocked_() {
     const leader = data[RTC.leaderColumn - 1].trim();
     const details = data[RTC.detailsColumn - 1].trim();
     const rowId = data[RTC.idColumn - 1].trim();
-    if (!rowId || !agent || !leader || !details || doneValues[i][0] === true) continue;
+    if (!rowId || taskNotes[i][0] || !agent || !leader || !details ||
+        doneValues[i][0] === true) continue;
     attempts++;
     try {
-      sendRtc_(base + '/api/integrations/rtc/tasks', token, 'post', {
+      const task = sendRtc_(base + '/api/integrations/rtc/tasks', token, 'post', {
         spreadsheetId, rowId, agent, teamLeader: leader,
         details: detailsWithLinks_(details, richDetails[i][0])
       });
+      sheet.getRange(i + 2, RTC.idColumn).setNote('Task #' + task.taskId);
     } catch (err) {
       console.error('RTC row ' + (i+2) + ' retry: ' + String(err));
     }
