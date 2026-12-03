@@ -102,6 +102,18 @@ def init_schema():
                 UNIQUE(task_id,recipient_id,kind)
             );
             """)
+            # Link each source row to exactly one task; row identifiers move
+            # with hidden sheet column E when rows are sorted or inserted.
+            cur.execute("""
+              CREATE TABLE IF NOT EXISTS rtc_task_links (
+                spreadsheet_id TEXT NOT NULL,
+                row_id TEXT NOT NULL,
+                task_id BIGINT NOT NULL UNIQUE REFERENCES tasks(id),
+                slug TEXT NOT NULL REFERENCES staff(slug),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY(spreadsheet_id,row_id)
+              )
+            """)
             # Existing databases were created with the UA/PL-only task constraint.
             # Extend it in place, preserving tasks, assignments and audit history.
             cur.execute("ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_direction_check")
