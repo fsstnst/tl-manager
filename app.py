@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import backend
+import rtc_integration
 
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 WEB_ROOT=Path(__file__).resolve().parent/"public"
@@ -50,6 +51,11 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         path=self.path.split("?",1)[0]
+        if path=="/api/integrations/rtc/tasks":
+            def create_rtc():
+                rtc_integration.authenticate(self.headers.get("X-RTC-Sync-Token",""))
+                return rtc_integration.create_from_row(self.read_json(limit=16000))
+            return self.handle_api(create_rtc)
         if path=="/api/session":
             return self.handle_api(lambda:backend.session(self.read_json().get("initData","")))
         if path=="/api/telegram/webhook":
@@ -95,6 +101,12 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path=self.path.split("?",1)[0]
+        if path=="/api/integrations/rtc/statuses":
+            def rtc_status():
+                rtc_integration.authenticate(self.headers.get("X-RTC-Sync-Token",""))
+                query=parse_qs(urlsplit(self.path).query)
+                return rtc_integration.statuses(query.get("spreadsheetId",[""])[0])
+            return self.handle_api(rtc_status)
         if path=="/healthz":
             self.send_response(200)
             self.send_header("Content-Type","text/plain; charset=utf-8")
