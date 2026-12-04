@@ -295,6 +295,7 @@ const fmt=(d,withTime=true)=>{const x=new Date(d);return x.toLocaleDateString('r
 const tasks=[];
 const recentEvents=[];
 const pendingExtensions=[];
+const vacations=[];
 const state={memeScenario:'auto',role:'admin',device:'phone',scope:'all',page:'home',filter:'active',reportMonth:(new Date().getFullYear()+'-'+String(new Date().getMonth()+1).padStart(2,'0')),bonusReport:null,bonusLoading:false,bonusError:'',bonusVersion:0,editDraft:null,deleteTaskId:null,query:'',person:people[0],modal:null,notice:false,toast:'',draft:{title:'',description:'',due:toInputValue(dateOffset(2,18)),priority:'normal',repeat:'none',direction:'ua',selected:['Yan Tsurkan']}};
 const I=(name)=>`<svg class="ico"><use href="#i-${name}"></use></svg>`;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -515,8 +516,37 @@ function reports(){
       monthControl+body;
 }
 
-function profile(){return `${head('Профиль тимлида','My account','Просмотр своих задач и профиля')}<div class="panel"><div class="panelpad"><div style="display:flex;align-items:center;gap:12px;margin-bottom:15px">${avatar(state.person,'lg')}<div><strong style="font-size:14px">${esc(state.person)}</strong><div class="smallinfo">${flagFor(directionByName[state.person])} ${directionLabel(directionByName[state.person])} · Team Lead</div><div class="smallinfo">${esc(usernameByName[state.person])}</div></div></div><div class="notice">Кабинет закреплён за твоим Telegram ID. Чтобы получать сообщения и напоминания, отправь /start нашему боту.</div></div></div>`}
-function teamPage(){const visible=staffFor(state.scope);return `${head('Тимлиды','Team directory',`${directionLabel(state.scope)} · ${visible.length} сотрудников`)}<div class="management-note">${I('shield')} <div><strong>Руководители обоих направлений</strong><span>Anastasiya Polishchuk · Daniil Malanich · Valeriya Bilyaeva</span></div></div><div class="team-cards">${visible.map(p=>{let own=tasks.filter(t=>t.assignments.some(x=>x.name===p.name));let done=own.filter(t=>t.assignments.find(a=>a.name===p.name)?.status==='done').length;return `<div class="team-card">${avatar(p.name,'lg')}<div class="team-card-body"><strong>${esc(p.name)}</strong><span>${flagFor(p.direction)} ${directionLabel(p.direction)} · ${done}/${own.length} задач выполнено</span><a href="https://t.me/${esc(p.username.slice(1))}" target="_blank" rel="noopener noreferrer">${esc(p.username)}</a></div></div>`}).join('')}</div>`}
+
+const tlSlug=n=>{const p=staff.find(x=>x.name===n);return p?p.username.slice(1).toLowerCase():''};
+const leaveDay=d=>String(d||'').split('-').reverse().join('.');
+const coverChoices=slug=>{const original=staff.find(p=>p.username.slice(1).toLowerCase()===slug);return staff.filter(p=>p.direction===original?.direction&&p.username.slice(1).toLowerCase()!==slug)};
+function vacationPanel(){
+ const manager=state.role==='admin';
+ const own=tlSlug(state.person), visible=manager?staffFor(state.scope):staff.filter(p=>p.username.slice(1).toLowerCase()===own);
+ const first=visible[0], chosen=first?.username.slice(1).toLowerCase()||own;
+ const today=new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Kyiv'});
+ const opts=visible.map(p=>'<option value="'+esc(p.username.slice(1).toLowerCase())+'">'+esc(p.name)+'</option>').join('');
+ const covers=coverChoices(chosen).map(p=>'<option value="'+esc(p.username.slice(1).toLowerCase())+'">'+esc(p.name)+'</option>').join('');
+ const records=vacations.filter(v=>manager?(state.scope==='all'||staff.some(p=>p.name===v.tlName&&p.direction===state.scope)):v.tlSlug===own);
+ const rows=records.slice(0,30).map(v=>'<div class="notice" style="margin-top:9px">'+
+ '🏖 <strong>'+esc(v.tlName)+'</strong>: '+leaveDay(v.startDate)+' — '+leaveDay(v.endDate)+
+ ' · замена '+esc(v.substituteName)+' · '+({active:'идёт',scheduled:'запланирован',finished:'завершён',cancelled:'отменён'}[v.status]||v.status)+
+ (['active','scheduled'].includes(v.status)?' <button class="btn ghost" data-action="cancel-vacation" data-id="'+v.id+'">Отменить</button>':'')+'</div>').join('');
+ return '<div class="panel" style="margin-top:16px"><div class="panelpad">'+
+ '<h3>🏖 Отпуск и замещение</h3><p class="smallinfo">Укажи даты включительно. Все незавершённые задачи и новые задачи RTC будут назначаться заменяющему без дубликатов. Дедлайны сохраняются.</p>'+
+ '<div class="fieldgrid"><div class="field"><label>Team Leader</label>'+
+ (manager?'<select id="vac-target">'+opts+'</select>':'<strong>'+esc(state.person)+'</strong><input id="vac-target" type="hidden" value="'+esc(own)+'">')+
+ '</div><div class="field"><label>Заменяет</label><select id="vac-cover">'+covers+'</select></div></div>'+
+ '<div class="fieldgrid"><div class="field"><label>Начало отпуска</label><input type="date" id="vac-start" value="'+today+'"></div>'+
+ '<div class="field"><label>Окончание (включительно)</label><input type="date" id="vac-end" value="'+today+'"></div></div>'+
+ '<button class="btn" data-action="save-vacation">Сохранить отпуск</button>'+
+ '<p class="smallinfo" style="margin-top:10px">После отпуска новые задачи вернутся основному TL; уже переданные остаются у заменяющего до выполнения. Отмена отпуска не возвращает переданные задачи автоматически.</p>'+
+ '<h3 style="margin-top:20px">Запланированные и текущие отпуска</h3>'+(rows||'<div class="smallinfo">Отпусков пока нет</div>')+
+ '</div></div>';
+}
+
+function profile(){return `${head('Профиль тимлида','My account','Просмотр своих задач и профиля')}<div class="panel"><div class="panelpad"><div style="display:flex;align-items:center;gap:12px;margin-bottom:15px">${avatar(state.person,'lg')}<div><strong style="font-size:14px">${esc(state.person)}</strong><div class="smallinfo">${flagFor(directionByName[state.person])} ${directionLabel(directionByName[state.person])} · Team Lead</div><div class="smallinfo">${esc(usernameByName[state.person])}</div></div></div><div class="notice">Кабинет закреплён за твоим Telegram ID. Чтобы получать сообщения и напоминания, отправь /start нашему боту.</div></div></div>`+vacationPanel()}
+function teamPage(){const visible=staffFor(state.scope);return `${head('Тимлиды','Team directory',`${directionLabel(state.scope)} · ${visible.length} сотрудников`)}<div class="management-note">${I('shield')} <div><strong>Руководители обоих направлений</strong><span>Anastasiya Polishchuk · Daniil Malanich · Valeriya Bilyaeva</span></div></div><div class="team-cards">${visible.map(p=>{let own=tasks.filter(t=>t.assignments.some(x=>x.name===p.name));let done=own.filter(t=>t.assignments.find(a=>a.name===p.name)?.status==='done').length;return `<div class="team-card">${avatar(p.name,'lg')}<div class="team-card-body"><strong>${esc(p.name)}</strong><span>${flagFor(p.direction)} ${directionLabel(p.direction)} · ${done}/${own.length} задач выполнено</span><a href="https://t.me/${esc(p.username.slice(1))}" target="_blank" rel="noopener noreferrer">${esc(p.username)}</a></div></div>`}).join('')}</div>`+vacationPanel()}
 function modal(){if(!state.modal)return '';if(state.modal==='notifications'){return `<div class="overlay" data-action="close-overlay"><div class="modal"><button class="x" data-action="close-modal">${I('close')}</button><div class="eyebrow">Activity log</div><h2>Последние события</h2>${recentEvents.length?recentEvents.slice(0,12).map(e=>`<div class="activity"><span class="bullet"></span><div><strong>${esc(e.message)}</strong><p>${esc(e.actor_name)} · ${fmt(e.created)}</p></div></div>`).join(''):'<div class="empty">Событий пока нет</div>'}<div class="notice" style="margin-top:15px">Уведомления приходят сообщениями Telegram после /start в боте.</div></div></div>`}if(state.modal==='problem'){
  const related=tasks.find(t=>t.id===state.problemTask),assignment=related&&selectedAssignee(related);
  const hasRequest=Boolean(assignment?.extension);
@@ -600,6 +630,7 @@ async function reloadTasks(){
  tasks.splice(0,tasks.length,...data.tasks);
  recentEvents.splice(0,recentEvents.length,...data.events);
  pendingExtensions.splice(0,pendingExtensions.length,...(data.pending_extensions||[]));
+ vacations.splice(0,vacations.length,...(data.vacations||[]));
  state.botReady=data.bot_notifications_enabled;
  render();
 }
@@ -663,7 +694,20 @@ if(a==='ask-delete'){
  if(state.busy)return;
  state.busy=true;
  try {
-   if(a==='save-task'){
+   if(a==='save-vacation'){
+     const tlSlug=document.querySelector('#vac-target')?.value;
+     const substituteSlug=document.querySelector('#vac-cover')?.value;
+     const startDate=document.querySelector('#vac-start')?.value;
+     const endDate=document.querySelector('#vac-end')?.value;
+     if(!tlSlug||!substituteSlug||!startDate||!endDate)throw new Error('Заполни все поля отпуска');
+     if(startDate>endDate)throw new Error('Дата окончания раньше даты начала');
+     const result=await apiRequest('/api/vacations',{tlSlug,substituteSlug,startDate,endDate});
+     await reloadTasks();toast('🏖 Отпуск сохранён. Передано задач: '+result.transferred);
+   }else if(a==='cancel-vacation'){
+     if(!window.confirm('Отменить отпуск? Уже переданные задачи останутся у заменяющего.'))return;
+     await apiRequest('/api/vacations/'+Number(b.dataset.id)+'/cancel',{});
+     await reloadTasks();toast('Отпуск отменён');
+   }else if(a==='save-task'){
      if(state.role!=='admin')throw new Error('Нет прав на создание задач');
      const d=state.draft;
      if(!d.title.trim())throw new Error('Укажи название задачи');
@@ -732,6 +776,11 @@ if(a==='ask-delete'){
 
 document.querySelector('#prototype').addEventListener('change',e=>{
  const t=e.target;
+ if(t.id==='vac-target'){
+   const drop=document.querySelector('#vac-cover');
+   if(drop)drop.innerHTML=coverChoices(t.value).map(p=>'<option value="'+esc(p.username.slice(1).toLowerCase())+'">'+esc(p.name)+'</option>').join('');
+   return;
+ }
  if(t.id==='report-month'){state.reportMonth=t.value;loadBonusReport();return;}
  if(t.id==='extension-request-checkbox'){
     const extra=document.querySelector('#extension-extra');
