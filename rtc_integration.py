@@ -9,7 +9,7 @@ import os
 import re
 from datetime import datetime, timezone, timedelta
 
-from backend import AppError, TEAM, db, event, queue_message
+from backend import AppError, TEAM, db, event, queue_message, vacation_cover_for
 
 SLUG_BY_NAME={" ".join(name.split()).casefold():slug for slug,(name,_country) in TEAM.items()}
 
@@ -60,7 +60,9 @@ def create_from_row(payload):
             existing=cur.fetchone()
             if existing:
                 return {"taskId":existing["task_id"],"created":False}
-            cur.execute("SELECT telegram_id FROM staff WHERE slug=%s",(slug,))
+            # Route RTC tasks to holiday cover, retaining the original agent/title.
+            assigned_slug=vacation_cover_for(cur,slug)
+            cur.execute("SELECT telegram_id FROM staff WHERE slug=%s",(assigned_slug,))
             staff=cur.fetchone()
             if not staff:
                 raise AppError("Team Leader not configured in task manager.",422)
@@ -71,12 +73,14 @@ def create_from_row(payload):
                 (title,description,country,due))
             task_id=cur.fetchone()["id"]
             cur.execute("INSERT INTO assignments(task_id,slug) VALUES(%s,%s)",
-                        (task_id,slug))
+                        (task_id,assigned_slug))
             cur.execute("""INSERT INTO rtc_task_links
                 (spreadsheet_id,row_id,task_id,slug)
-                VALUES(%s,%s,%s,%s)""",(spreadsheet_id,row_id,task_id,slug))
+                VALUES(%s,%s,%s,%s)""",(spreadsheet_id,row_id,task_id,assigned_slug))
             event(cur,task_id,0,"RTC Automation","created",
-                  "Task created by Google Sheets RTC synchronization")
+                  "Task created by Google Sheets RTC synchronization"
+                  + (f"; отпуск: {TEAM[slug][0]} → {TEAM[assigned_slug][0]}"
+                     if assigned_slug!=slug else ""))
             if staff["telegram_id"]:
                 queue_message(cur,task_id,staff["telegram_id"],"assigned",
                     "📋 Новая задача #"+str(task_id)+"\n"+title+
