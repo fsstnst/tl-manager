@@ -59,7 +59,7 @@ class Handler(SimpleHTTPRequestHandler):
         if path=="/api/vacations":
             return self.handle_api(lambda:backend.create_vacation(
                 self.auth_header(),self.read_json()))
-        vacation_cancel=re.fullmatch(r"/api/vacations/([1-9]\\d*)/cancel",path)
+        vacation_cancel=re.fullmatch(r"/api/vacations/([1-9]\d*)/cancel",path)
         if vacation_cancel:
             return self.handle_api(lambda:backend.cancel_vacation(
                 self.auth_header(),int(vacation_cancel.group(1))))
