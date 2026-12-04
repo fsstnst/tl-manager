@@ -55,6 +55,7 @@ class RtcSyncTests(unittest.TestCase):
         with patch.dict("os.environ",{"RTC_SPREADSHEET_ID":SHEET},clear=False),\
              patch.object(rtc,"db",return_value=conn),\
              patch.object(rtc,"event"),\
+             patch.object(rtc,"vacation_cover_for",return_value="yantoxic"),\
              patch.object(rtc,"queue_message") as message:
             result=rtc.create_from_row(PAYLOAD)
         after=datetime.now(timezone.utc)
