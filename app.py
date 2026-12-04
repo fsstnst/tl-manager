@@ -56,6 +56,13 @@ class Handler(SimpleHTTPRequestHandler):
                 rtc_integration.authenticate(self.headers.get("X-RTC-Sync-Token",""))
                 return rtc_integration.create_from_row(self.read_json(limit=16000))
             return self.handle_api(create_rtc)
+        if path=="/api/vacations":
+            return self.handle_api(lambda:backend.create_vacation(
+                self.auth_header(),self.read_json()))
+        vacation_cancel=re.fullmatch(r"/api/vacations/([1-9]\\d*)/cancel",path)
+        if vacation_cancel:
+            return self.handle_api(lambda:backend.cancel_vacation(
+                self.auth_header(),int(vacation_cancel.group(1))))
         if path=="/api/session":
             return self.handle_api(lambda:backend.session(self.read_json().get("initData","")))
         if path=="/api/telegram/webhook":
