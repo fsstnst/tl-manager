@@ -29,6 +29,7 @@ class SharedTaskTests(unittest.TestCase):
                 "role":"admin","telegram_id":100,"name":"Руководитель"
              }), patch.object(backend,"db",return_value=conn), \
              patch.object(backend,"queue_message") as notify, \
+             patch.object(backend,"vacation_cover_for",side_effect=lambda cur,slug:slug), \
              patch.object(backend,"event"):
             if direction=="ua" and any(p["direction"]=="pl" for p in people):
                 with self.assertRaises(backend.AppError):
