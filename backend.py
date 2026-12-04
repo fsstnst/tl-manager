@@ -9,7 +9,7 @@ import hashlib
 import time
 import threading
 import logging
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, date
 from zoneinfo import ZoneInfo
 from urllib.parse import parse_qsl
 from urllib.request import Request, urlopen
@@ -165,6 +165,24 @@ def init_schema():
               CREATE UNIQUE INDEX IF NOT EXISTS one_pending_extension_per_assignee
               ON extension_requests(task_id, slug) WHERE status='pending'
             """)
+            cur.execute("""
+              CREATE TABLE IF NOT EXISTS vacations (
+                id BIGSERIAL PRIMARY KEY,
+                tl_slug TEXT NOT NULL REFERENCES staff(slug) DEFERRABLE INITIALLY DEFERRED,
+                substitute_slug TEXT NOT NULL REFERENCES staff(slug) DEFERRABLE INITIALLY DEFERRED,
+                start_date DATE NOT NULL,
+                end_date DATE NOT NULL,
+                created_by BIGINT NOT NULL,
+                created_by_name TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                applied_at TIMESTAMPTZ,
+                cancelled_at TIMESTAMPTZ,
+                CHECK(start_date <= end_date),
+                CHECK(tl_slug <> substitute_slug)
+              )
+            """)
+            cur.execute("""CREATE INDEX IF NOT EXISTS vacations_current_idx
+                ON vacations(tl_slug,start_date,end_date) WHERE cancelled_at IS NULL""")
             for slug,(name,direction) in TEAM.items():
                 cur.execute("""INSERT INTO staff(slug,name,direction) VALUES(%s,%s,%s)
                     ON CONFLICT(slug) DO UPDATE SET name=EXCLUDED.name,direction=EXCLUDED.direction""",
@@ -345,8 +363,188 @@ def bootstrap(raw):
                 ready=bool((cur.fetchone() or {}).get("chat_ready"))
             else:
                 ready=None
+    leave=vacation_records(raw)["vacations"]
     return {"tasks":task_payload(rows),"events":events,"identity":ident,
-            "pending_extensions":requests,"bot_notifications_enabled":ready}
+            "pending_extensions":requests,"bot_notifications_enabled":ready,
+            "vacations":leave}
+
+
+def vacation_cover_for(cur, slug):
+    """Return today's actual assignee (Europe/Kyiv); no duplicate assignment."""
+    cur.execute("""SELECT substitute_slug FROM vacations
+        WHERE tl_slug=%s AND cancelled_at IS NULL
+          AND start_date <= (NOW() AT TIME ZONE 'Europe/Kyiv')::date
+          AND end_date >= (NOW() AT TIME ZONE 'Europe/Kyiv')::date
+        ORDER BY id DESC LIMIT 1""",(slug,))
+    row=cur.fetchone()
+    return row["substitute_slug"] if row else slug
+
+
+def apply_vacation(cur, vacation):
+    """Transfer only unfinished assignments; keep the same task id and deadline."""
+    origin,cover=vacation["tl_slug"],vacation["substitute_slug"]
+    cur.execute("""SELECT a.task_id,t.title,s.telegram_id AS old_telegram_id
+        FROM assignments a
+        JOIN tasks t ON t.id=a.task_id
+        JOIN staff s ON s.slug=a.slug
+        WHERE a.slug=%s AND a.status!='done' AND t.deleted_at IS NULL
+        FOR UPDATE OF a""",(origin,))
+    outgoing=cur.fetchall()
+    cur.execute("SELECT telegram_id FROM staff WHERE slug=%s",(cover,))
+    replacement=cur.fetchone()
+    if not replacement:
+        raise AppError("Заменяющий TL не найден.",422)
+    count=0
+    for item in outgoing:
+        tid=item["task_id"]
+        # Existing shared tasks must never create a duplicate assignee row.
+        cur.execute("""SELECT 1 FROM assignments
+            WHERE task_id=%s AND slug=%s""",(tid,cover))
+        already=cur.fetchone() is not None
+        cur.execute("""UPDATE extension_requests SET status='cancelled',
+            decided_at=NOW() WHERE task_id=%s AND slug=%s AND status='pending'""",
+            (tid,origin))
+        if already:
+            cur.execute("DELETE FROM assignments WHERE task_id=%s AND slug=%s",(tid,origin))
+        else:
+            cur.execute("""UPDATE assignments SET slug=%s,
+                reminder_epoch=reminder_epoch+1,updated_at=NOW()
+                WHERE task_id=%s AND slug=%s""",(cover,tid,origin))
+        # Critical: Google Sheets D checkbox follows the CURRENT assignee.
+        cur.execute("""UPDATE rtc_task_links SET slug=%s
+            WHERE task_id=%s AND slug=%s""",(cover,tid,origin))
+        if item["old_telegram_id"]:
+            cur.execute("""DELETE FROM notifications WHERE task_id=%s
+                AND recipient_id=%s AND sent_at IS NULL""",
+                (tid,item["old_telegram_id"]))
+        if replacement["telegram_id"] and not already:
+            queue_message(cur,tid,replacement["telegram_id"],
+                f"vacation_transfer_{vacation['id']}_{tid}",
+                f"🏖 Подмена на время отпуска: задача #{tid}\n"
+                f"{item['title']}\n"
+                f"Вместо {TEAM[origin][0]} теперь отвечаешь ты. "
+                "Дедлайн не изменён. Открой TL Manager.")
+        event(cur,tid,vacation["created_by"],vacation["created_by_name"],
+              "vacation_transfer",
+              f"Задача #{tid} передана: {TEAM[origin][0]} → {TEAM[cover][0]} "
+              "(отпуск, без дублирования).")
+        count+=1
+    cur.execute("UPDATE vacations SET applied_at=NOW() WHERE id=%s",(vacation["id"],))
+    event(cur,None,vacation["created_by"],vacation["created_by_name"],
+          "vacation_started",
+          f"Отпуск {TEAM[origin][0]}: {vacation['start_date']} — "
+          f"{vacation['end_date']}, замена {TEAM[cover][0]}; "
+          f"передано задач: {count}.")
+    return count
+
+
+def apply_due_vacations():
+    """Worker activates future leave even if nobody opens Mini App."""
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT * FROM vacations
+                WHERE cancelled_at IS NULL AND applied_at IS NULL
+                  AND start_date <= (NOW() AT TIME ZONE 'Europe/Kyiv')::date
+                  AND end_date >= (NOW() AT TIME ZONE 'Europe/Kyiv')::date
+                ORDER BY start_date,id FOR UPDATE SKIP LOCKED""")
+            vacations=cur.fetchall()
+            for vacation in vacations:
+                apply_vacation(cur,vacation)
+
+
+def vacation_records(raw):
+    identity=require_identity(raw)
+    current=datetime.now(ZoneInfo("Europe/Kyiv")).date()
+    own_slug=next((s for s,(n,_) in TEAM.items() if n==identity["name"]),None)
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""SELECT * FROM vacations ORDER BY start_date DESC,id DESC LIMIT 250""")
+            records=cur.fetchall()
+    result=[]
+    for v in records:
+        if identity["role"]!="admin" and own_slug not in (v["tl_slug"],v["substitute_slug"]):
+            continue
+        status=("cancelled" if v["cancelled_at"] else
+                "finished" if v["end_date"]<current else
+                "scheduled" if v["start_date"]>current else "active")
+        result.append({
+            "id":v["id"],"tlSlug":v["tl_slug"],"tlName":TEAM[v["tl_slug"]][0],
+            "substituteSlug":v["substitute_slug"],
+            "substituteName":TEAM[v["substitute_slug"]][0],
+            "startDate":v["start_date"].isoformat(),
+            "endDate":v["end_date"].isoformat(),
+            "status":status,"applied":v["applied_at"] is not None,
+            "createdBy":v["created_by_name"]
+        })
+    return {"vacations":result}
+
+
+def create_vacation(raw,payload):
+    ident=require_identity(raw)
+    if not isinstance(payload,dict):
+        raise AppError("Некорректные данные отпуска.")
+    origin=str(payload.get("tlSlug") or "").strip().casefold()
+    cover=str(payload.get("substituteSlug") or "").strip().casefold()
+    if origin not in TEAM or cover not in TEAM:
+        raise AppError("Выбери TL и заменяющего из списка.")
+    if origin==cover:
+        raise AppError("Нельзя выбрать себя в качестве замены.")
+    if TEAM[origin][1]!=TEAM[cover][1]:
+        raise AppError("Заменяющий должен работать в том же направлении (UA/PL).")
+    if ident["role"]!="admin" and TEAM[origin][0]!=ident["name"]:
+        raise AppError("TL может оформить только свой отпуск.",403)
+    try:
+        start=date.fromisoformat(str(payload.get("startDate") or ""))
+        end=date.fromisoformat(str(payload.get("endDate") or ""))
+    except ValueError:
+        raise AppError("Укажи корректные даты начала и окончания.")
+    today=datetime.now(ZoneInfo("Europe/Kyiv")).date()
+    if end<start or (end-start).days>180:
+        raise AppError("Период отпуска: не более 181 календарного дня.")
+    if end<today or start<today-timedelta(days=180) or start>today+timedelta(days=730):
+        raise AppError("Нельзя назначить полностью прошедший отпуск или слишком далёкие даты.")
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext('tl_vacations'))")
+            # A TL cannot be on leave AND cover someone else over the same dates.
+            cur.execute("""SELECT id FROM vacations WHERE cancelled_at IS NULL
+                AND start_date<=%s AND end_date>=%s
+                AND (tl_slug=ANY(%s) OR substitute_slug=%s)
+                LIMIT 1""",(end,start,[origin,cover],origin))
+            if cur.fetchone():
+                raise AppError("Даты пересекаются с отпуском или замещением. Проверь расписание.",409)
+            cur.execute("""INSERT INTO vacations(
+                tl_slug,substitute_slug,start_date,end_date,created_by,created_by_name)
+                VALUES(%s,%s,%s,%s,%s,%s) RETURNING *""",
+                (origin,cover,start,end,ident["telegram_id"],ident["name"]))
+            vacation=cur.fetchone()
+            transferred=apply_vacation(cur,vacation) if start<=today<=end else 0
+            if start>today:
+                event(cur,None,ident["telegram_id"],ident["name"],"vacation_scheduled",
+                      f"Запланирован отпуск {TEAM[origin][0]}: {start} — {end}, "
+                      f"замена {TEAM[cover][0]}.")
+    return {"ok":True,"id":vacation["id"],"transferred":transferred}
+
+
+def cancel_vacation(raw,vacation_id):
+    ident=require_identity(raw)
+    with db() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(hashtext('tl_vacations'))")
+            cur.execute("SELECT * FROM vacations WHERE id=%s FOR UPDATE",(vacation_id,))
+            v=cur.fetchone()
+            if not v:
+                raise AppError("Отпуск не найден.",404)
+            if ident["role"]!="admin" and ident["name"]!=TEAM[v["tl_slug"]][0]:
+                raise AppError("Нельзя отменить чужой отпуск.",403)
+            if v["cancelled_at"]:
+                raise AppError("Отпуск уже отменён.",409)
+            cur.execute("UPDATE vacations SET cancelled_at=NOW() WHERE id=%s",(vacation_id,))
+            event(cur,None,ident["telegram_id"],ident["name"],"vacation_cancelled",
+                  f"Отменён отпуск {TEAM[v['tl_slug']][0]}: {v['start_date']} — "
+                  f"{v['end_date']}. Уже переданные задачи остаются у заменяющего.")
+    return {"ok":True,"id":vacation_id}
+
 
 def create_task(raw, payload):
     ident=require_identity(raw,"admin")
@@ -381,6 +579,11 @@ def create_task(raw, payload):
             if len(people)!=len(names) or (
                     direction!="all" and any(p["direction"]!=direction for p in people)):
                 raise AppError("Все исполнители должны принадлежать выбранному направлению.")
+            # Replace vacationing assignees before inserting (no duplicate tasks).
+            actual_slugs=list({vacation_cover_for(cur,p["slug"]) for p in people})
+            cur.execute("""SELECT slug,name,direction,telegram_id FROM staff
+                WHERE slug=ANY(%s)""",(actual_slugs,))
+            people=cur.fetchall()
             cur.execute("""INSERT INTO tasks(title,description,direction,priority,due,created_by,owner)
                 VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                 (title,desc,direction,priority,due,ident["telegram_id"],ident["name"]))
@@ -565,6 +768,11 @@ def edit_task(raw, taskid, payload):
                 or (old["direction"]!="all"
                     and any(p["direction"]!=old["direction"] for p in people))):
                 raise AppError("Все TL должны принадлежать исходному направлению.")
+            # Editing a task cannot assign it back to a TL currently on leave.
+            actual_slugs=list({vacation_cover_for(cur,p["slug"]) for p in people})
+            cur.execute("""SELECT slug,name,direction,telegram_id FROM staff
+                WHERE slug=ANY(%s)""",(actual_slugs,))
+            people=cur.fetchall()
             before, old_people=admin_task_snapshot(cur,old)
             old_slugs={p["slug"] for p in old_people}
             wanted_slugs={p["slug"] for p in people}
@@ -909,6 +1117,7 @@ def deliver_notifications():
 def background_worker(stop):
     while not stop.wait(45):
         try:
+            apply_due_vacations()
             send_due_notifications()
             deliver_notifications()
         except Exception:
